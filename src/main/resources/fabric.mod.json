@@ -14,8 +14,7 @@
   "environment": "client",
   "entrypoints": {
     "meteor": [
-      "com.asdunion.assist.AsdUnionsAssist",
-      "com.asdunion.spearaddon.SpearAddon"
+      "com.asdunion.assist.AsdUnionsAssist"
     ]
   },
   "custom": {
