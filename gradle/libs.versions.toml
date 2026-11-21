@@ -1,0 +1,25 @@
+[versions]
+mod-version = "1.0.0"
+
+# Fabric (https://fabricmc.net/develop)
+jdk = "21"
+minecraft = "1.21.11"
+fabric-loader = "0.19.3"
+
+# Loom (https://github.com/FabricMC/fabric-loom)
+loom = "1.18-SNAPSHOT"
+
+# Meteor (https://github.com/MeteorDevelopment/meteor-client/)
+# 1.21.11-SNAPSHOT currently resolves to build 86, byte-identical to the installed jar.
+meteor = "1.21.11-SNAPSHOT"
+
+[libraries]
+# Fabric base
+minecraft = { module = "com.mojang:minecraft", version.ref = "minecraft" }
+fabric-loader = { module = "net.fabricmc:fabric-loader", version.ref = "fabric-loader" }
+
+# Meteor Client
+meteor-client = { module = "meteordevelopment:meteor-client", version.ref = "meteor" }
+
+[plugins]
+fabric-loom = { id = "net.fabricmc.fabric-loom", version.ref = "loom" }
