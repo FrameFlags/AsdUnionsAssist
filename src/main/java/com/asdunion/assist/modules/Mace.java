@@ -386,7 +386,6 @@ public class Mace extends Module {
             // stops flight server-side (same trick Meteor's ElytraFly uses).
             mc.player.networkHandler.sendPacket(new ClientCommandC2SPacket(mc.player, ClientCommandC2SPacket.Mode.START_FALL_FLYING));
             mc.player.setVelocity(0, 0, 0);
-            mc.player.setGliding(false);
             lockedTarget = target;
             elytraEngaged = true;
             elytraTicks = 0;
