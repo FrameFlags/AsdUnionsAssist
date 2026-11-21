@@ -1,11 +1,14 @@
 package com.asdunion.spearaddon;
 
+import com.asdunion.assist.AsdUnionsAssist;
 import meteordevelopment.meteorclient.events.entity.player.AttackEntityEvent;
 import meteordevelopment.meteorclient.events.entity.player.DoAttackEvent;
+import meteordevelopment.meteorclient.events.meteor.KeyEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.DoubleSetting;
 import meteordevelopment.meteorclient.settings.IntSetting;
+import meteordevelopment.meteorclient.settings.KeybindSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Module;
@@ -14,7 +17,10 @@ import meteordevelopment.meteorclient.utils.entity.Target;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.meteorclient.utils.player.PlayerUtils;
 import meteordevelopment.meteorclient.utils.player.Rotations;
+import meteordevelopment.meteorclient.utils.misc.Keybind;
+import meteordevelopment.meteorclient.utils.misc.input.KeyAction;
 import meteordevelopment.orbit.EventHandler;
+import org.lwjgl.glfw.GLFW;
 import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
@@ -32,6 +38,13 @@ public class Spear extends Module {
         .name("only-when-holding-spear")
         .description("Only swap when a spear is already in your main hand.")
         .defaultValue(false)
+        .build()
+    );
+
+    private final Setting<Keybind> lungeKey = sgGeneral.add(new KeybindSetting.Builder()
+        .name("lunge-key")
+        .description("Press this key to attribute-swap to your best Lunge spear and strike the target for a lunge boost. V by default.")
+        .defaultValue(Keybind.fromKey(GLFW.GLFW_KEY_V))
         .build()
     );
 
@@ -85,8 +98,8 @@ public class Spear extends Module {
     private boolean awaitingBack;
 
     public Spear() {
-        super(SpearAddon.CATEGORY, "spear",
-            "Swaps to the best Lunge spear on attack, with missed-click auto aim.");
+        super(AsdUnionsAssist.CATEGORY, "spear",
+            "Swaps to the best Lunge spear on attack, with missed-click auto aim and a lunge keybind.");
     }
 
     @Override
@@ -130,6 +143,69 @@ public class Spear extends Module {
         if (!awaitingBack) return;
         if (backTimer-- > 0) return;
         restoreOwnSlot();
+    }
+
+    /** Press the bound key to attribute-swap to a Lunge spear and strike. */
+    @EventHandler
+    private void onKey(KeyEvent event) {
+        if (event.action != KeyAction.Press || !lungeKey.get().matches(event.input)) return;
+        if (mc.player == null || mc.interactionManager == null || mc.world == null) return;
+
+        Entity target = null;
+        if (mc.crosshairTarget instanceof EntityHitResult hit && isValid(hit.getEntity())) {
+            target = hit.getEntity();
+        } else if (autoAim.get()) {
+            target = findTarget();
+        }
+
+        if (target != null) {
+            event.cancel();
+            Rotations.rotate(Rotations.getYaw(target), Rotations.getPitch(target, Target.Body), 100, () -> {
+                if (mc.player == null || mc.interactionManager == null || !target.isAlive()) return;
+                lungeStrike(target);
+            });
+        } else {
+            // No target: just hold the Lunge spear ready for the next attack.
+            lungeStrike(null);
+        }
+    }
+
+    private void lungeStrike(Entity target) {
+        if (mc.player == null || mc.interactionManager == null) return;
+
+        int slot = findLungeSpearSlot();
+        if (slot == -1) return;
+
+        if (slot != mc.player.getInventory().getSelectedSlot()) {
+            prevSlot = mc.player.getInventory().getSelectedSlot();
+            if (!InvUtils.swap(slot, false)) {
+                prevSlot = -1;
+                return;
+            }
+            awaitingBack = true;
+            backTimer = swapBackDelay.get();
+        }
+
+        if (target != null) {
+            mc.interactionManager.attackEntity(mc.player, target);
+            mc.player.swingHand(Hand.MAIN_HAND);
+        }
+    }
+
+    private int findLungeSpearSlot() {
+        int best = -1;
+        int bestLevel = 0;
+        for (int i = 0; i < 9; i++) {
+            ItemStack stack = mc.player.getInventory().getStack(i);
+            if (stack.isEmpty() || !stack.isIn(ItemTags.SPEARS)) continue;
+            int level = Utils.getEnchantmentLevel(stack, Enchantments.LUNGE);
+            if (level <= 0) continue;
+            if (level > bestLevel) {
+                bestLevel = level;
+                best = i;
+            }
+        }
+        return best;
     }
 
     private boolean allowed() {

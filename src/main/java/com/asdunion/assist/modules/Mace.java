@@ -36,7 +36,6 @@ import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.EntityHitResult;
 import net.minecraft.util.math.Box;
-import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 
 import java.util.HashSet;
@@ -50,8 +49,8 @@ public class Mace extends Module {
     }
 
     public enum RotationMode {
-        Smooth,
         Silent,
+        Client,
         None
     }
 
@@ -134,7 +133,7 @@ public class Mace extends Module {
         .build()
     );
 
-    // ── Targeting / rotation ───────────────────────────────────────────────────
+    // ── Targeting ──────────────────────────────────────────────────────────────
 
     private final Setting<Boolean> autoTarget = sgTargeting.add(new BoolSetting.Builder()
         .name("auto-target")
@@ -145,7 +144,7 @@ public class Mace extends Module {
 
     private final Setting<Boolean> showTarget = sgTargeting.add(new BoolSetting.Builder()
         .name("show-target-hitbox")
-        .description("Draw the locked target in a red hitbox so you can see what the module is aiming at.")
+        .description("Draw the entity you are currently aiming at in a red hitbox.")
         .defaultValue(true)
         .build()
     );
@@ -201,26 +200,15 @@ public class Mace extends Module {
 
     private final Setting<RotationMode> rotationMode = sgTargeting.add(new EnumSetting.Builder<RotationMode>()
         .name("rotation-mode")
-        .description("Smooth turns your real view naturally; Silent is an instant server-side rotation; None does not rotate.")
-        .defaultValue(RotationMode.Smooth)
+        .description("Silent rotates the server-facing camera; Client also turns your view; None does not rotate.")
+        .defaultValue(RotationMode.Silent)
         .visible(autoTarget::get)
-        .build()
-    );
-
-    private final Setting<Integer> turnTicks = sgTargeting.add(new IntSetting.Builder()
-        .name("turn-ticks")
-        .description("Ticks used to turn your real view toward the target. Lower is faster, higher is smoother.")
-        .defaultValue(6)
-        .min(1)
-        .max(20)
-        .sliderRange(1, 20)
-        .visible(() -> autoTarget.get() && rotationMode.get() == RotationMode.Smooth)
         .build()
     );
 
     private final Setting<Boolean> elytraMacing = sgTargeting.add(new BoolSetting.Builder()
         .name("elytra-macing")
-        .description("While gliding with an elytra, automatically stop flying, lock the target ahead and smash it with a mace - no click needed.")
+        .description("While gliding, automatically stop flying, lock the target ahead and smash it with a mace - no click needed.")
         .defaultValue(true)
         .build()
     );
@@ -235,33 +223,25 @@ public class Mace extends Module {
     private boolean awaitingBack;
 
     private Entity lockedTarget;
-
-    private Entity rotatingTarget;
-    private float rotStartYaw, rotStartPitch, rotTargetYaw, rotTargetPitch;
-    private int rotTicks, rotDuration;
-    private Runnable rotCallback;
-
     private boolean elytraEngaged;
     private int elytraTicks;
     private int elytraCooldown;
 
     public Mace() {
         super(AsdUnionsAssist.CATEGORY, "mace",
-            "Mace attribute swap with missed-click auto aim, locked target ESP and elytra smashing.");
+            "Mace attribute swap with missed-click auto aim, target ESP and elytra smashing.");
     }
 
     @Override
     public void onDeactivate() {
         restoreOwnSlot();
         resetFallTracking();
-        cancelRotation();
         lockedTarget = null;
         elytraEngaged = false;
     }
 
     // ── Events ─────────────────────────────────────────────────────────────────
 
-    /** Left click: preserve normal crosshair hits, otherwise attack the locked target. */
     @EventHandler(priority = EventPriority.HIGH)
     private void onDoAttack(DoAttackEvent event) {
         if (!autoTarget.get() || !holdingRequiredItem()) return;
@@ -274,10 +254,9 @@ public class Mace extends Module {
 
         lockedTarget = target;
         event.cancel();
-        attackWithRotation(target);
+        strike(target);
     }
 
-    /** Direct crosshair hits do not need to rotate - just swap before the hit. */
     @EventHandler
     private void onAttackEntity(AttackEntityEvent event) {
         if (!holdingRequiredItem()) return;
@@ -287,44 +266,18 @@ public class Mace extends Module {
         performSwap(event.entity);
     }
 
-    /** Interpolate the player's REAL view toward the locked target. */
-    @EventHandler(priority = EventPriority.HIGH)
-    private void onTickPre(TickEvent.Pre event) {
-        if (rotatingTarget == null || mc.player == null) return;
-        if (!rotatingTarget.isAlive() || rotTicks > rotDuration + 10) {
-            cancelRotation();
-            return;
-        }
-
-        rotTicks++;
-        float t = Math.min(1f, rotTicks / (float) rotDuration);
-        float eased = 1f - (1f - t) * (1f - t) * (1f - t); // ease-out cubic
-
-        float delta = MathHelper.wrapDegrees(rotTargetYaw - rotStartYaw);
-        mc.player.setYaw(rotStartYaw + delta * eased);
-        mc.player.setPitch(rotStartPitch + (rotTargetPitch - rotStartPitch) * eased);
-
-        if (t >= 1f) {
-            Runnable callback = rotCallback;
-            cancelRotation();
-            if (callback != null) callback.run();
-        }
-    }
-
     @EventHandler
-    private void onTickPost(TickEvent.Post event) {
+    private void onTick(TickEvent.Post event) {
         if (mc.player == null || mc.interactionManager == null) {
             clearSwap();
             resetFallTracking();
             lockedTarget = null;
-            cancelRotation();
             return;
         }
 
-        // Keep the lock stable; only re-acquire when it dies or becomes invalid.
-        if (autoTarget.get()) {
-            if (lockedTarget == null || !isValidTarget(lockedTarget)) lockedTarget = findTarget();
-        } else {
+        if (autoTarget.get() && (lockedTarget == null || !isValidTarget(lockedTarget))) {
+            lockedTarget = findTarget();
+        } else if (!autoTarget.get()) {
             lockedTarget = null;
         }
 
@@ -350,7 +303,7 @@ public class Mace extends Module {
         restoreOwnSlot();
     }
 
-    /** Red hitbox around whatever the module currently thinks you are aiming at. */
+    /** Red hitbox around the entity the module is currently aiming at. */
     @EventHandler
     private void onRender3D(Render3DEvent event) {
         if (!showTarget.get() || lockedTarget == null || !lockedTarget.isAlive()) return;
@@ -360,19 +313,12 @@ public class Mace extends Module {
     // ── Elytra macing ──────────────────────────────────────────────────────────
 
     private void updateElytraMacing() {
-        if (!elytraMacing.get() || !holdingRequiredItem()) {
+        if (!elytraMacing.get() || !holdingRequiredItem() || !mc.player.isGliding()) {
             elytraEngaged = false;
             elytraTicks = 0;
             return;
         }
-
-        if (!mc.player.isGliding()) {
-            elytraEngaged = false;
-            elytraTicks = 0;
-            return;
-        }
-
-        if (elytraCooldown > 0 || rotatingTarget != null) return;
+        if (elytraCooldown > 0) return;
 
         Entity target = lockedTarget != null && isValidTarget(lockedTarget) ? lockedTarget : findTarget();
         if (target == null) {
@@ -382,8 +328,8 @@ public class Mace extends Module {
         }
 
         if (!elytraEngaged) {
-            // START_FALL_FLYING is a toggle at 1.21.11 - sending it while gliding
-            // stops flight server-side (same trick Meteor's ElytraFly uses).
+            // START_FALL_FLYING is a toggle at 1.21.11 - sending it while
+            // gliding stops flight server-side (Meteor's ElytraFly does this).
             mc.player.networkHandler.sendPacket(new ClientCommandC2SPacket(mc.player, ClientCommandC2SPacket.Mode.START_FALL_FLYING));
             mc.player.setVelocity(0, 0, 0);
             lockedTarget = target;
@@ -393,54 +339,32 @@ public class Mace extends Module {
         }
 
         elytraTicks++;
-        // Give the fall a couple of ticks to build, then smash. Wait at most
-        // 20 ticks so low-altitude attempts still land.
         if (elytraTicks >= 2 && (canSmash() || elytraTicks >= 20)) {
             elytraEngaged = false;
             elytraTicks = 0;
             elytraCooldown = 20;
-            attackWithRotation(target);
+            strike(target);
         }
     }
 
-    // ── Attack helpers ─────────────────────────────────────────────────────────
+    // ── Attack ─────────────────────────────────────────────────────────────────
 
-    private void attackWithRotation(Entity target) {
-        Runnable attack = () -> {
-            if (!isActive() || mc.player == null || mc.interactionManager == null) return;
-            if (!target.isAlive()) return;
-
-            performSwap(target);
-            mc.interactionManager.attackEntity(mc.player, target);
-            mc.player.swingHand(Hand.MAIN_HAND);
-        };
+    /** Rotate if configured, then swap and attack immediately (Meteor Killaura style). */
+    private void strike(Entity target) {
+        if (mc.player == null || mc.interactionManager == null) return;
 
         switch (rotationMode.get()) {
-            case Smooth -> startSmoothRotation(target, attack);
-            case Silent -> Rotations.rotate(Rotations.getYaw(target), Rotations.getPitch(target, Target.Body), 100, attack);
-            case None -> attack.run();
+            case Silent -> Rotations.rotate(Rotations.getYaw(target), Rotations.getPitch(target, Target.Body));
+            case Client -> {
+                mc.player.setYaw((float) Rotations.getYaw(target));
+                mc.player.setPitch((float) Rotations.getPitch(target, Target.Body));
+            }
+            case None -> { }
         }
-    }
 
-    private void startSmoothRotation(Entity target, Runnable onDone) {
-        if (mc.player == null) {
-            if (onDone != null) onDone.run();
-            return;
-        }
-        rotatingTarget = target;
-        rotStartYaw = mc.player.getYaw();
-        rotStartPitch = mc.player.getPitch();
-        rotTargetYaw = (float) Rotations.getYaw(target);
-        rotTargetPitch = (float) Rotations.getPitch(target, Target.Body);
-        rotTicks = 0;
-        rotDuration = Math.max(1, turnTicks.get());
-        rotCallback = onDone;
-    }
-
-    private void cancelRotation() {
-        rotatingTarget = null;
-        rotCallback = null;
-        rotTicks = 0;
+        performSwap(target);
+        mc.interactionManager.attackEntity(mc.player, target);
+        mc.player.swingHand(Hand.MAIN_HAND);
     }
 
     private boolean holdingRequiredItem() {
@@ -513,13 +437,12 @@ public class Mace extends Module {
         return best;
     }
 
-    // ── Swap / slam logic ──────────────────────────────────────────────────────
+    // ── Swap / slam ────────────────────────────────────────────────────────────
 
     private void performSwap(Entity target) {
         if (awaitingBack || mc.player == null) return;
 
-        boolean slam = canSmash();
-        int slot = findMaceSlot(slam);
+        int slot = findMaceSlot(canSmash());
         if (slot == -1 || slot == mc.player.getInventory().getSelectedSlot()) return;
 
         prevSlot = mc.player.getInventory().getSelectedSlot();
