@@ -73,6 +73,12 @@ public class Mace extends Module {
 
     @Override
     public void onDeactivate() {
+        // Don't leave the player stuck holding the mace, or leave Meteor's
+        // global previousSlot set for other modules to trip over.
+        if (awaitingBack) {
+            if (mc.player != null && mc.interactionManager != null) InvUtils.swapBack();
+            else InvUtils.previousSlot = -1;
+        }
         awaitingBack = false;
         backTimer = 0;
     }
@@ -101,6 +107,16 @@ public class Mace extends Module {
     @EventHandler
     private void onTick(TickEvent.Post event) {
         if (!awaitingBack) return;
+
+        // TickEvent.Post also fires without a world (e.g. after a disconnect).
+        // InvUtils.swapBack() is not null-safe, so abandon the pending swap.
+        if (mc.player == null || mc.interactionManager == null) {
+            awaitingBack = false;
+            backTimer = 0;
+            InvUtils.previousSlot = -1;
+            return;
+        }
+
         if (backTimer-- > 0) return;
         InvUtils.swapBack();
         awaitingBack = false;
