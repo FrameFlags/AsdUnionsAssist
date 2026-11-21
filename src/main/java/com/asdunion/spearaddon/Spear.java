@@ -1,0 +1,219 @@
+package com.asdunion.spearaddon;
+
+import meteordevelopment.meteorclient.events.entity.player.AttackEntityEvent;
+import meteordevelopment.meteorclient.events.entity.player.DoAttackEvent;
+import meteordevelopment.meteorclient.events.world.TickEvent;
+import meteordevelopment.meteorclient.settings.BoolSetting;
+import meteordevelopment.meteorclient.settings.DoubleSetting;
+import meteordevelopment.meteorclient.settings.IntSetting;
+import meteordevelopment.meteorclient.settings.Setting;
+import meteordevelopment.meteorclient.settings.SettingGroup;
+import meteordevelopment.meteorclient.systems.modules.Module;
+import meteordevelopment.meteorclient.utils.Utils;
+import meteordevelopment.meteorclient.utils.entity.Target;
+import meteordevelopment.meteorclient.utils.player.InvUtils;
+import meteordevelopment.meteorclient.utils.player.PlayerUtils;
+import meteordevelopment.meteorclient.utils.player.Rotations;
+import meteordevelopment.orbit.EventHandler;
+import net.minecraft.enchantment.Enchantments;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.LivingEntity;
+import net.minecraft.item.ItemStack;
+import net.minecraft.registry.tag.ItemTags;
+import net.minecraft.util.Hand;
+import net.minecraft.util.hit.EntityHitResult;
+import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Vec3d;
+
+public class Spear extends Module {
+    private final SettingGroup sgGeneral = settings.getDefaultGroup();
+
+    private final Setting<Boolean> onlyWhenHoldingSpear = sgGeneral.add(new BoolSetting.Builder()
+        .name("only-when-holding-spear")
+        .description("Only swap when a spear is already in your main hand.")
+        .defaultValue(false)
+        .build()
+    );
+
+    private final Setting<Boolean> requireLunge = sgGeneral.add(new BoolSetting.Builder()
+        .name("require-lunge")
+        .description("Only swap to a spear that has the Lunge enchantment.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Integer> swapBackDelay = sgGeneral.add(new IntSetting.Builder()
+        .name("swap-back-delay")
+        .description("Ticks to wait after the hit before returning to your original item.")
+        .defaultValue(2)
+        .min(0)
+        .max(20)
+        .build()
+    );
+
+    private final Setting<Boolean> autoAim = sgGeneral.add(new BoolSetting.Builder()
+        .name("auto-aim")
+        .description("On a missed click, silently rotate to the nearest target and attack it with the spear.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Double> targetRange = sgGeneral.add(new DoubleSetting.Builder()
+        .name("target-range")
+        .description("Auto-aim range. Lunge spears have extended reach.")
+        .defaultValue(5.5)
+        .min(1)
+        .max(10)
+        .sliderRange(1, 8)
+        .visible(autoAim::get)
+        .build()
+    );
+
+    private final Setting<Double> targetAngle = sgGeneral.add(new DoubleSetting.Builder()
+        .name("target-angle")
+        .description("Maximum degrees away from your crosshair an entity can be.")
+        .defaultValue(70)
+        .min(5)
+        .max(180)
+        .sliderRange(5, 180)
+        .visible(autoAim::get)
+        .build()
+    );
+
+    private int prevSlot = -1;
+    private int backTimer;
+    private boolean awaitingBack;
+
+    public Spear() {
+        super(SpearAddon.CATEGORY, "spear",
+            "Swaps to the best Lunge spear on attack, with missed-click auto aim.");
+    }
+
+    @Override
+    public void onDeactivate() {
+        restoreOwnSlot();
+    }
+
+    @EventHandler
+    private void onAttackEntity(AttackEntityEvent event) {
+        if (!allowed()) return;
+        if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
+        if (!isValid(event.entity)) return;
+        performSwap();
+    }
+
+    @EventHandler
+    private void onDoAttack(DoAttackEvent event) {
+        if (!autoAim.get() || !allowed()) return;
+        if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
+        if (mc.crosshairTarget instanceof EntityHitResult hit && isValid(hit.getEntity())) return;
+
+        Entity target = findTarget();
+        if (target == null) return;
+
+        event.cancel();
+        Rotations.rotate(Rotations.getYaw(target), Rotations.getPitch(target, Target.Body), 100, () -> {
+            if (!isActive() || mc.player == null || mc.interactionManager == null) return;
+            if (!target.isAlive()) return;
+            performSwap();
+            mc.interactionManager.attackEntity(mc.player, target);
+            mc.player.swingHand(Hand.MAIN_HAND);
+        });
+    }
+
+    @EventHandler
+    private void onTick(TickEvent.Post event) {
+        if (mc.player == null || mc.interactionManager == null) {
+            clearSwap();
+            return;
+        }
+        if (!awaitingBack) return;
+        if (backTimer-- > 0) return;
+        restoreOwnSlot();
+    }
+
+    private boolean allowed() {
+        if (mc.player == null) return false;
+        if (!onlyWhenHoldingSpear.get()) return true;
+        ItemStack held = mc.player.getMainHandStack();
+        return !held.isEmpty() && held.isIn(ItemTags.SPEARS);
+    }
+
+    private boolean isValid(Entity entity) {
+        return entity != null && entity != mc.player && entity != mc.getCameraEntity()
+            && entity.isAlive() && !entity.isSpectator();
+    }
+
+    private void performSwap() {
+        if (awaitingBack || mc.player == null) return;
+        int slot = findSpearSlot();
+        if (slot == -1 || slot == mc.player.getInventory().getSelectedSlot()) return;
+
+        prevSlot = mc.player.getInventory().getSelectedSlot();
+        if (!InvUtils.swap(slot, false)) {
+            prevSlot = -1;
+            return;
+        }
+        awaitingBack = true;
+        backTimer = swapBackDelay.get();
+    }
+
+    private int findSpearSlot() {
+        int best = -1;
+        int bestLevel = 0;
+        for (int i = 0; i < 9; i++) {
+            ItemStack stack = mc.player.getInventory().getStack(i);
+            if (stack.isEmpty() || !stack.isIn(ItemTags.SPEARS)) continue;
+            int level = Utils.getEnchantmentLevel(stack, Enchantments.LUNGE);
+            if (requireLunge.get() && level <= 0) continue;
+            if (level > bestLevel || best == -1) {
+                bestLevel = level;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    private Entity findTarget() {
+        Vec3d start = mc.player.getCameraPosVec(1.0f);
+        Vec3d look = mc.player.getRotationVec(1.0f);
+        double range = targetRange.get();
+        Vec3d end = start.add(look.multiply(range));
+
+        Box searchBox = mc.player.getBoundingBox().stretch(look.multiply(range)).expand(1.0);
+        double cosLimit = Math.cos(Math.toRadians(targetAngle.get()));
+        Entity best = null;
+        double bestDist = Double.POSITIVE_INFINITY;
+
+        for (Entity entity : mc.world.getOtherEntities(mc.player, searchBox,
+            e -> !e.isSpectator() && e.canHit())) {
+            if (!(entity instanceof LivingEntity living) || living.isDead()) continue;
+            if (!PlayerUtils.canSeeEntity(entity)) continue;
+
+            Vec3d to = entity.getBoundingBox().getCenter().subtract(start);
+            double dist = to.length();
+            if (dist > range || dist < 1.0E-6) continue;
+            if (look.dotProduct(to.multiply(1.0 / dist)) < cosLimit) continue;
+            if (!entity.getBoundingBox().expand(0.15).raycast(start, end).isPresent()) continue;
+
+            if (dist < bestDist) {
+                bestDist = dist;
+                best = entity;
+            }
+        }
+        return best;
+    }
+
+    private void restoreOwnSlot() {
+        if (awaitingBack && prevSlot != -1 && mc.player != null && mc.interactionManager != null) {
+            InvUtils.swap(prevSlot, false);
+        }
+        clearSwap();
+    }
+
+    private void clearSwap() {
+        awaitingBack = false;
+        backTimer = 0;
+        prevSlot = -1;
+    }
+}
