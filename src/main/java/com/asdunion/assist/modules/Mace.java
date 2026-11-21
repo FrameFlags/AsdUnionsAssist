@@ -28,6 +28,7 @@ import net.minecraft.entity.effect.StatusEffects;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.MaceItem;
 import net.minecraft.registry.Registries;
+import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.EntityHitResult;
 import net.minecraft.util.math.Box;
@@ -47,6 +48,15 @@ public class Mace extends Module {
         Silent,
         Client,
         None
+    }
+
+    public enum HoldItem {
+        Any,
+        Sword,
+        Mace,
+        Axe,
+        Spear,
+        Melee
     }
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
@@ -69,6 +79,13 @@ public class Mace extends Module {
         .min(0)
         .max(20)
         .sliderRange(0, 10)
+        .build()
+    );
+
+    private final Setting<HoldItem> holdItem = sgGeneral.add(new EnumSetting.Builder<HoldItem>()
+        .name("requires-holding")
+        .description("Only swap/auto-aim while holding this item type. Sword by default; set Any to always run.")
+        .defaultValue(HoldItem.Sword)
         .build()
     );
 
@@ -203,7 +220,7 @@ public class Mace extends Module {
      */
     @EventHandler(priority = EventPriority.HIGH)
     private void onDoAttack(DoAttackEvent event) {
-        if (!autoTarget.get()) return;
+        if (!autoTarget.get() || !holdingRequiredItem()) return;
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
 
         if (mc.crosshairTarget instanceof EntityHitResult hit && isValidTarget(hit.getEntity())) return;
@@ -242,10 +259,28 @@ public class Mace extends Module {
     /** Direct crosshair hits: swap only, the vanilla attack already lands. */
     @EventHandler
     private void onAttackEntity(AttackEntityEvent event) {
+        if (!holdingRequiredItem()) return;
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
         Entity target = event.entity;
         if (!isValidTarget(target)) return;
         performSwap(target);
+    }
+
+    /** Gate the whole module on the item in your main hand. */
+    private boolean holdingRequiredItem() {
+        if (mc.player == null) return false;
+        ItemStack stack = mc.player.getMainHandStack();
+        if (stack.isEmpty()) return false;
+
+        return switch (holdItem.get()) {
+            case Any -> true;
+            case Sword -> stack.isIn(ItemTags.SWORDS);
+            case Mace -> stack.getItem() instanceof MaceItem;
+            case Axe -> stack.isIn(ItemTags.AXES);
+            case Spear -> stack.isIn(ItemTags.SPEARS);
+            case Melee -> stack.isIn(ItemTags.SWORDS) || stack.isIn(ItemTags.AXES)
+                || stack.isIn(ItemTags.SPEARS) || stack.getItem() instanceof MaceItem;
+        };
     }
 
     private boolean isValidTarget(Entity entity) {
