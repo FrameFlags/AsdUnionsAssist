@@ -153,7 +153,7 @@ public class Mace extends Module {
             }
             peakFall = 0;
         } else if (validFall) {
-            peakFall = Math.max(peakFall, mc.player.fallDistance);
+            peakFall = Math.max(peakFall, (float) mc.player.fallDistance);
         }
         wasOnGround = onGround;
 
@@ -220,6 +220,9 @@ public class Mace extends Module {
      * Returns -1 when there is no mace at all.
      */
     private int findMaceSlot(boolean slam) {
+        // Smash hits (including the post-landing grace) score DENSITY only, so a
+        // lower-level Density mace always beats any Breach mace. Normal ground
+        // hits score BREACH only. Within each case the highest level wins.
         var enchant = slam ? Enchantments.DENSITY : Enchantments.BREACH;
 
         int anyMace = -1;

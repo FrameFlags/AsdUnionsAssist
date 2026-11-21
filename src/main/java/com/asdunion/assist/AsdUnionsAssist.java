@@ -1,6 +1,7 @@
 package com.asdunion.assist;
 
 import com.asdunion.assist.modules.Mace;
+import com.asdunion.assist.modules.Sprint;
 import meteordevelopment.meteorclient.addons.MeteorAddon;
 import meteordevelopment.meteorclient.systems.modules.Category;
 import meteordevelopment.meteorclient.systems.modules.Modules;
@@ -11,6 +12,7 @@ public class AsdUnionsAssist extends MeteorAddon {
     @Override
     public void onInitialize() {
         Modules.get().add(new Mace());
+        Modules.get().add(new Sprint());
     }
 
     @Override
