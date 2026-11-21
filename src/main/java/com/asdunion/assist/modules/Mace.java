@@ -3,6 +3,7 @@ package com.asdunion.assist.modules;
 import com.asdunion.assist.AsdUnionsAssist;
 import meteordevelopment.meteorclient.events.entity.player.AttackEntityEvent;
 import meteordevelopment.meteorclient.events.entity.player.DoAttackEvent;
+import meteordevelopment.meteorclient.events.entity.player.PlayerMoveEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.DoubleSetting;
@@ -188,6 +189,24 @@ public class Mace extends Module {
         .build()
     );
 
+    private final Setting<Boolean> strafeFix = sgTargeting.add(new BoolSetting.Builder()
+        .name("strafe-fix")
+        .description("Polar config: KillAura Strafe true, Strict false. Re-aim your movement vector along the silent rotation yaw so moving hits do not flag.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Integer> strafeFixTicks = sgTargeting.add(new IntSetting.Builder()
+        .name("strafe-fix-ticks")
+        .description("Ticks to apply the movement correction after each silent rotation.")
+        .defaultValue(1)
+        .min(1)
+        .max(5)
+        .sliderRange(1, 5)
+        .visible(strafeFix::get)
+        .build()
+    );
+
     private final Setting<Boolean> elytraMacing = sgTargeting.add(new BoolSetting.Builder()
         .name("elytra-macing")
         .description("While gliding, auto stop flying, lock the nearest target and smash it with the mace - no click needed.")
@@ -227,6 +246,9 @@ public class Mace extends Module {
     private int elytraCooldown;
     private boolean elytraAttackConfirmed;
 
+    private float strafeFixYaw;
+    private int strafeFixTicksLeft;
+
     public Mace() {
         super(AsdUnionsAssist.CATEGORY, "mace",
             "Attribute-swaps to your best mace on attack and auto-targets missed clicks with a perfect rotation.");
@@ -237,6 +259,7 @@ public class Mace extends Module {
         restoreOwnSlot();
         resetFallTracking();
         resetElytra();
+        strafeFixTicksLeft = 0;
     }
 
     /**
@@ -259,6 +282,7 @@ public class Mace extends Module {
 
         double yaw = Rotations.getYaw(target);
         double pitch = Rotations.getPitch(target, Target.Body);
+        armStrafeFix((float) yaw);
 
         // Rotations runs this callback immediately after sending the rotation
         // packet, so the server already has the angles when we attack.
@@ -383,6 +407,8 @@ public class Mace extends Module {
 
         updateElytraMacing();
 
+        if (strafeFixTicksLeft > 0) strafeFixTicksLeft--;
+
         if (landingGrace > 0) landingGrace--;
 
         boolean onGround = mc.player.isOnGround();
@@ -400,6 +426,40 @@ public class Mace extends Module {
         if (!awaitingBack) return;
         if (backTimer-- > 0) return;
         restoreOwnSlot();
+    }
+
+    /**
+     * Polar config uses KillAura Strafe true / Strict false: the server sees
+     * the silent rotation yaw, so the movement vector has to be rebuilt against
+     * that yaw instead of the old client yaw. Without this, moving hits flag.
+     */
+    @EventHandler
+    private void onPlayerMove(PlayerMoveEvent event) {
+        if (!strafeFix.get() || strafeFixTicksLeft <= 0) return;
+        if (mc.player == null || event.movement == null) return;
+
+        double mx = event.movement.x;
+        double mz = event.movement.z;
+        if (mx * mx + mz * mz < 1.0E-8) return;
+
+        double oldYaw = Math.toRadians(mc.player.getYaw());
+        double newYaw = Math.toRadians(strafeFixYaw);
+
+        // Decompose into forward/strafe relative to the old yaw, then rebuild
+        // with the rotation yaw, preserving speed and vertical motion.
+        double forward = -Math.sin(oldYaw) * mx + Math.cos(oldYaw) * mz;
+        double strafe = Math.cos(oldYaw) * mx + Math.sin(oldYaw) * mz;
+
+        double nx = -Math.sin(newYaw) * forward + Math.cos(newYaw) * strafe;
+        double nz = Math.cos(newYaw) * forward + Math.sin(newYaw) * strafe;
+
+        event.movement = new Vec3d(nx, event.movement.y, nz);
+    }
+
+    private void armStrafeFix(float yaw) {
+        if (!strafeFix.get() || rotationMode.get() != RotationMode.Silent) return;
+        strafeFixYaw = yaw;
+        strafeFixTicksLeft = strafeFixTicks.get();
     }
 
     // ── Elytra macing ─────────────────────────────────────────────────────────
@@ -470,6 +530,7 @@ public class Mace extends Module {
     private void strikeTarget(Entity target) {
         double yaw = Rotations.getYaw(target);
         double pitch = Rotations.getPitch(target, Target.Body);
+        armStrafeFix((float) yaw);
 
         Runnable attack = () -> {
             if (!isActive() || mc.player == null || mc.interactionManager == null) return;
