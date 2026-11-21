@@ -20,6 +20,16 @@ Settings (all configurable in the module's ClickGUI screen):
 - `post-landing-slam` (on by default) — for latency servers: after a real fall, keep using the slam mace for a short window *after you land*, because the server may still see you airborne when it processes your hit.
 - `post-landing-ticks` (default 5) — size of that window in ticks. Raise it if your ping is high and the slam still doesn't register; set it to 0 to disable the grace without hiding the option.
 
+**Targeting group** (modeled on the KillAura targeter and polar rotation code from your 1.8.9 client):
+
+- `auto-target` (on) — when a left click misses a crosshair entity, cast a ray from your eyes along your look direction, test it against expanded entity hitboxes, then rotate and attack the best candidate.
+- `target-range` (4.2), `target-angle` (70°) — range and max deviation from your crosshair.
+- `hitbox-padding` (0.15), `through-walls` (off) — raycast generosity and visibility.
+- `target-priority` — `Direction` (closest to crosshair, ray hits first), `Distance` (closest entity), or `Adaptive` (40% angle / 30% distance / 30% health).
+- `rotation-mode` — `Silent` (server-facing rotation; your view stays put), `Client` (also turns your view), or `None`.
+
+The attack is issued from Meteor's rotation callback — i.e. **after** the rotation packet is sent — so the server sees the target angles when it processes the hit.
+
 ### Perma Sprint
 
 A replacement for Meteor's flickering Sprint module. It re-asserts sprint every tick while you are moving, without vanilla's strict hunger/collision checks that make the built-in module stop and start on flat ground.

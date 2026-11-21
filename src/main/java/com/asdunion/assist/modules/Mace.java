@@ -2,31 +2,55 @@ package com.asdunion.assist.modules;
 
 import com.asdunion.assist.AsdUnionsAssist;
 import meteordevelopment.meteorclient.events.entity.player.AttackEntityEvent;
+import meteordevelopment.meteorclient.events.entity.player.DoAttackEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.DoubleSetting;
 import meteordevelopment.meteorclient.settings.EntityTypeListSetting;
+import meteordevelopment.meteorclient.settings.EnumSetting;
 import meteordevelopment.meteorclient.settings.IntSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.Utils;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
+import meteordevelopment.meteorclient.utils.player.PlayerUtils;
+import meteordevelopment.meteorclient.utils.player.Rotations;
+import meteordevelopment.meteorclient.utils.player.Rotations.Target;
 import meteordevelopment.orbit.EventHandler;
+import meteordevelopment.orbit.EventPriority;
 import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
+import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.SpawnGroup;
 import net.minecraft.entity.effect.StatusEffects;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.MaceItem;
 import net.minecraft.registry.Registries;
+import net.minecraft.util.Hand;
+import net.minecraft.util.hit.EntityHitResult;
+import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Vec3d;
 
 import java.util.HashSet;
 import java.util.Set;
 
 public class Mace extends Module {
+    public enum TargetPriority {
+        Direction,
+        Distance,
+        Adaptive
+    }
+
+    public enum RotationMode {
+        Silent,
+        Client,
+        None
+    }
+
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
+    private final SettingGroup sgTargeting = settings.createGroup("Targeting");
 
     private final Setting<Double> slamThreshold = sgGeneral.add(new DoubleSetting.Builder()
         .name("slam-threshold")
@@ -88,6 +112,72 @@ public class Mace extends Module {
         .build()
     );
 
+    // ── Auto targeting / rotation ──────────────────────────────────────────────
+
+    private final Setting<Boolean> autoTarget = sgTargeting.add(new BoolSetting.Builder()
+        .name("auto-target")
+        .description("If a click misses, pick the closest target near your crosshair, rotate to it, and hit it.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Double> targetRange = sgTargeting.add(new DoubleSetting.Builder()
+        .name("target-range")
+        .description("Maximum distance to auto-target an entity.")
+        .defaultValue(4.2)
+        .min(1)
+        .max(12)
+        .sliderRange(1, 8)
+        .visible(autoTarget::get)
+        .build()
+    );
+
+    private final Setting<Double> targetAngle = sgTargeting.add(new DoubleSetting.Builder()
+        .name("target-angle")
+        .description("Maximum degrees away from your crosshair an entity can be. 70 matches the 1.8.9 client targeter.")
+        .defaultValue(70)
+        .min(5)
+        .max(180)
+        .sliderRange(5, 180)
+        .visible(autoTarget::get)
+        .build()
+    );
+
+    private final Setting<Double> hitboxPadding = sgTargeting.add(new DoubleSetting.Builder()
+        .name("hitbox-padding")
+        .description("Extra blocks added around an entity's hitbox when testing the crosshair ray.")
+        .defaultValue(0.15)
+        .min(0)
+        .max(1)
+        .sliderRange(0, 1)
+        .visible(autoTarget::get)
+        .build()
+    );
+
+    private final Setting<Boolean> throughWalls = sgTargeting.add(new BoolSetting.Builder()
+        .name("through-walls")
+        .description("Allow auto-targeting entities hidden behind blocks.")
+        .defaultValue(false)
+        .visible(autoTarget::get)
+        .build()
+    );
+
+    private final Setting<TargetPriority> targetPriority = sgTargeting.add(new EnumSetting.Builder<TargetPriority>()
+        .name("target-priority")
+        .description("How to choose between multiple candidates: closest to crosshair, closest distance, or weighted.")
+        .defaultValue(TargetPriority.Direction)
+        .visible(autoTarget::get)
+        .build()
+    );
+
+    private final Setting<RotationMode> rotationMode = sgTargeting.add(new EnumSetting.Builder<RotationMode>()
+        .name("rotation-mode")
+        .description("Silent rotates the server-facing camera only; Client also turns your view; None does not rotate.")
+        .defaultValue(RotationMode.Silent)
+        .visible(autoTarget::get)
+        .build()
+    );
+
     private boolean wasOnGround = true;
     private float peakFall;
     private int landingGrace;
@@ -97,7 +187,7 @@ public class Mace extends Module {
 
     public Mace() {
         super(AsdUnionsAssist.CATEGORY, "mace",
-            "Attribute-swaps to your best mace when you attack a selected entity: Breach on the ground, Density for smashes.");
+            "Attribute-swaps to your best mace on attack and auto-targets missed clicks with a perfect rotation.");
     }
 
     @Override
@@ -106,24 +196,128 @@ public class Mace extends Module {
         resetFallTracking();
     }
 
-    @EventHandler
-    private void onAttackEntity(AttackEntityEvent event) {
-        if (awaitingBack) return;
+    /**
+     * Every left click. If the crosshair is already on a valid entity we let the
+     * normal attack path run (AttackEntityEvent handles the swap). Otherwise we
+     * find a target and queue the attack after the rotation packet has been sent.
+     */
+    @EventHandler(priority = EventPriority.HIGH)
+    private void onDoAttack(DoAttackEvent event) {
+        if (!autoTarget.get()) return;
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
 
+        if (mc.crosshairTarget instanceof EntityHitResult hit && isValidTarget(hit.getEntity())) return;
+
+        Entity target = findTarget();
+        if (target == null) return;
+
+        // Cancel the vanilla attack - we issue our own at the target below.
+        event.cancel();
+
+        double yaw = Rotations.getYaw(target);
+        double pitch = Rotations.getPitch(target, Target.Body);
+
+        // Rotations runs this callback immediately after sending the rotation
+        // packet, so the server already has the angles when we attack.
+        Runnable attack = () -> {
+            if (!isActive() || mc.player == null || mc.interactionManager == null) return;
+            if (!target.isAlive()) return;
+
+            performSwap(target);
+            mc.interactionManager.attackEntity(mc.player, target);
+            mc.player.swingHand(Hand.MAIN_HAND);
+        };
+
+        switch (rotationMode.get()) {
+            case Silent -> Rotations.rotate(yaw, pitch, 100, attack);
+            case Client -> {
+                mc.player.setYaw((float) yaw);
+                mc.player.setPitch((float) pitch);
+                Rotations.rotate(yaw, pitch, 100, attack);
+            }
+            case None -> attack.run();
+        }
+    }
+
+    /** Direct crosshair hits: swap only, the vanilla attack already lands. */
+    @EventHandler
+    private void onAttackEntity(AttackEntityEvent event) {
+        if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
         Entity target = event.entity;
-        if (target == null || target == mc.player) return;
-        if (!entities.get().contains(target.getType())) return;
+        if (!isValidTarget(target)) return;
+        performSwap(target);
+    }
+
+    private boolean isValidTarget(Entity entity) {
+        return entity != null && entity != mc.player && entity != mc.getCameraEntity()
+            && entity.isAlive() && !entity.isSpectator()
+            && entities.get().contains(entity.getType());
+    }
+
+    /**
+     * Port of the 1.8.9 client's KillAuraTargeter: cast a ray along the current
+     * look direction, test it against expanded entity hitboxes, gate by angle /
+     * range / visibility, then rank the survivors.
+     */
+    private Entity findTarget() {
+        Vec3d start = mc.player.getCameraPosVec(1.0f);
+        Vec3d look = mc.player.getRotationVec(1.0f);
+        double range = targetRange.get();
+        Vec3d end = start.add(look.multiply(range));
+
+        Box searchBox = mc.player.getBoundingBox()
+            .stretch(look.multiply(range))
+            .expand(hitboxPadding.get() + 1.0);
+
+        double cosLimit = Math.cos(Math.toRadians(targetAngle.get()));
+        Entity best = null;
+        double bestScore = Double.POSITIVE_INFINITY;
+
+        for (Entity entity : mc.world.getOtherEntities(mc.player, searchBox,
+            e -> !e.isSpectator() && e.canHit() && entities.get().contains(e.getType()))) {
+            if (!(entity instanceof LivingEntity living) || living.isDead()) continue;
+            if (!throughWalls.get() && !PlayerUtils.canSeeEntity(entity)) continue;
+
+            Vec3d to = entity.getBoundingBox().getCenter().subtract(start);
+            double dist = to.length();
+            if (dist > range || dist < 1.0E-6) continue;
+
+            double cos = look.dotProduct(to.multiply(1.0 / dist));
+            if (cos < cosLimit) continue;
+
+            boolean rayHit = entity.getBoundingBox().expand(hitboxPadding.get()).raycast(start, end).isPresent();
+
+            double score = switch (targetPriority.get()) {
+                case Direction -> (rayHit ? 0.0 : 10.0) + (1.0 - cos) * 5.0 + dist * 0.1;
+                case Distance -> dist + (rayHit ? 0.0 : 0.5);
+                case Adaptive -> {
+                    double fovNorm = (1.0 - cos) / Math.max(1.0E-6, 1.0 - cosLimit);
+                    double distNorm = dist / range;
+                    double healthNorm = living.getMaxHealth() > 0 ? living.getHealth() / living.getMaxHealth() : 0;
+                    yield 0.4 * fovNorm + 0.3 * distNorm + 0.3 * healthNorm - (rayHit ? 0.5 : 0.0);
+                }
+            };
+
+            if (score < bestScore) {
+                bestScore = score;
+                best = entity;
+            }
+        }
+
+        return best;
+    }
+
+    // ── Swap lifecycle ────────────────────────────────────────────────────────
+
+    private void performSwap(Entity target) {
+        if (awaitingBack || mc.player == null) return;
 
         boolean slam = canSmash();
         int slot = findMaceSlot(slam);
-        if (slot == -1) return;
-        if (slot == mc.player.getInventory().getSelectedSlot()) return;
+        if (slot == -1 || slot == mc.player.getInventory().getSelectedSlot()) return;
 
-        // Attribute swap: sync the new carried item to the server before the attack packet
-        // is sent, then restore it after the server has processed the hit.
-        // Track the original slot ourselves - InvUtils' static previousSlot is shared with
-        // Meteor's own AttributeSwap and must not be relied on here.
+        // Track the slot ourselves: Meteor's static InvUtils.previousSlot is
+        // shared with its own AttributeSwap module.
         prevSlot = mc.player.getInventory().getSelectedSlot();
         if (!InvUtils.swap(slot, false)) {
             prevSlot = -1;
@@ -135,7 +329,6 @@ public class Mace extends Module {
 
     @EventHandler
     private void onTick(TickEvent.Post event) {
-        // TickEvent.Post also fires without a world (e.g. after a disconnect).
         if (mc.player == null || mc.interactionManager == null) {
             clearSwap();
             resetFallTracking();
@@ -144,7 +337,6 @@ public class Mace extends Module {
 
         if (landingGrace > 0) landingGrace--;
 
-        // Remember a real fall while airborne, then open a short grace window on landing.
         boolean onGround = mc.player.isOnGround();
         boolean validFall = !mc.player.isGliding() && !mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING);
         if (onGround) {
@@ -181,48 +373,22 @@ public class Mace extends Module {
         landingGrace = 0;
     }
 
-    /**
-     * Default selection for the entity picker: all animals (creatures), all
-     * hostile mobs (monsters), and players.
-     */
-    private static Set<EntityType<?>> defaultEntities() {
-        Set<EntityType<?>> types = new HashSet<>();
-        for (EntityType<?> type : Registries.ENTITY_TYPE) {
-            SpawnGroup group = type.getSpawnGroup();
-            if (type == EntityType.PLAYER || group == SpawnGroup.CREATURE || group == SpawnGroup.MONSTER) {
-                types.add(type);
-            }
-        }
-        return types;
-    }
+    // ── Smash detection & mace selection ──────────────────────────────────────
 
-    /**
-     * Vanilla smash conditions, plus an optional short grace window after landing:
-     * on a laggy server the server may still consider the hit airborne when it
-     * processes the attack packet, even though the client already touched down.
-     */
     private boolean canSmash() {
         if (mc.player.isGliding() || mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING)) return false;
-
         if (landingGrace > 0) return true;
-
         if (mc.player.isOnGround()) {
-            // Same-tick landing: the tick handler resets peakFall, so this covers
-            // a click that lands between the physics tick and the next frame.
             return postLandingSlam.get() && peakFall > slamThreshold.get().floatValue();
         }
-
         return mc.player.fallDistance > slamThreshold.get().floatValue();
     }
 
     /**
-     * Finds the best mace in the hotbar for the current attack type.
-     * Returns -1 when there is no mace at all.
+     * Smash hits score DENSITY only so any Density mace beats any Breach mace,
+     * picking the highest level. Ground hits do the same with BREACH.
      */
     private int findMaceSlot(boolean slam) {
-        // Smash hits (including the post-landing grace) score DENSITY only, so a
-        // lower-level Density mace always beats any Breach mace. Normal ground
-        // hits score BREACH only. Within each case the highest level wins.
         var enchant = slam ? Enchantments.DENSITY : Enchantments.BREACH;
 
         int anyMace = -1;
@@ -245,5 +411,16 @@ public class Mace extends Module {
         boolean preferEnchanted = slam ? densityOnSlam.get() : breachOnGround.get();
         if (preferEnchanted && bestMace != -1) return bestMace;
         return anyMace;
+    }
+
+    private static Set<EntityType<?>> defaultEntities() {
+        Set<EntityType<?>> types = new HashSet<>();
+        for (EntityType<?> type : Registries.ENTITY_TYPE) {
+            SpawnGroup group = type.getSpawnGroup();
+            if (type == EntityType.PLAYER || group == SpawnGroup.CREATURE || group == SpawnGroup.MONSTER) {
+                types.add(type);
+            }
+        }
+        return types;
     }
 }
