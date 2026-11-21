@@ -35,6 +35,7 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.EntityHitResult;
 import net.minecraft.util.math.Box;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 
 import java.util.HashSet;
@@ -48,6 +49,7 @@ public class Mace extends Module {
     }
 
     public enum RotationMode {
+        Smooth,
         Silent,
         Client,
         None
@@ -183,9 +185,20 @@ public class Mace extends Module {
 
     private final Setting<RotationMode> rotationMode = sgTargeting.add(new EnumSetting.Builder<RotationMode>()
         .name("rotation-mode")
-        .description("Silent rotates the server-facing camera only; Client also turns your view; None does not rotate.")
-        .defaultValue(RotationMode.Silent)
+        .description("Smooth turns your real view gradually (movement and server stay in sync); Silent rotates the camera only; Client snaps your view; None does not rotate.")
+        .defaultValue(RotationMode.Smooth)
         .visible(autoTarget::get)
+        .build()
+    );
+
+    private final Setting<Integer> turnTicks = sgTargeting.add(new IntSetting.Builder()
+        .name("turn-ticks")
+        .description("Ticks used to smoothly turn your real view to the target. Higher is slower and smoother.")
+        .defaultValue(6)
+        .min(1)
+        .max(20)
+        .sliderRange(1, 20)
+        .visible(() -> autoTarget.get() && rotationMode.get() == RotationMode.Smooth)
         .build()
     );
 
@@ -249,6 +262,11 @@ public class Mace extends Module {
     private float strafeFixYaw;
     private int strafeFixTicksLeft;
 
+    private Entity rotatingTarget;
+    private float rotStartYaw, rotStartPitch, rotTargetYaw, rotTargetPitch;
+    private int rotTicks, rotDuration;
+    private Runnable rotCallback;
+
     public Mace() {
         super(AsdUnionsAssist.CATEGORY, "mace",
             "Attribute-swaps to your best mace on attack and auto-targets missed clicks with a perfect rotation.");
@@ -260,6 +278,7 @@ public class Mace extends Module {
         resetFallTracking();
         resetElytra();
         strafeFixTicksLeft = 0;
+        cancelRotation();
     }
 
     /**
@@ -296,6 +315,7 @@ public class Mace extends Module {
         };
 
         switch (rotationMode.get()) {
+            case Smooth -> startSmoothRotation(target, yaw, pitch, attack);
             case Silent -> Rotations.rotate(yaw, pitch, 100, attack);
             case Client -> {
                 mc.player.setYaw((float) yaw);
@@ -429,6 +449,55 @@ public class Mace extends Module {
     }
 
     /**
+     * Smooth mode turns the REAL player rotation before movement is processed.
+     * Client view, movement vector, camera and server rotation then all agree,
+     * which is why this does not flag while moving.
+     */
+    @EventHandler(priority = EventPriority.HIGH)
+    private void onTickPre(TickEvent.Pre event) {
+        if (rotatingTarget == null || mc.player == null) return;
+        if (!rotatingTarget.isAlive() || rotTicks > rotDuration + 10) {
+            cancelRotation();
+            return;
+        }
+
+        rotTicks++;
+        float t = Math.min(1f, rotTicks / (float) rotDuration);
+        float eased = 1f - (1f - t) * (1f - t) * (1f - t); // ease-out
+
+        float delta = MathHelper.wrapDegrees(rotTargetYaw - rotStartYaw);
+        mc.player.setYaw(rotStartYaw + delta * eased);
+        mc.player.setPitch(rotStartPitch + (rotTargetPitch - rotStartPitch) * eased);
+
+        if (t >= 1f) {
+            Runnable callback = rotCallback;
+            cancelRotation();
+            if (callback != null) callback.run();
+        }
+    }
+
+    private void startSmoothRotation(Entity target, double yaw, double pitch, Runnable onDone) {
+        if (mc.player == null) {
+            if (onDone != null) onDone.run();
+            return;
+        }
+        rotatingTarget = target;
+        rotStartYaw = mc.player.getYaw();
+        rotStartPitch = mc.player.getPitch();
+        rotTargetYaw = (float) yaw;
+        rotTargetPitch = (float) pitch;
+        rotTicks = 0;
+        rotDuration = Math.max(1, turnTicks.get());
+        rotCallback = onDone;
+    }
+
+    private void cancelRotation() {
+        rotatingTarget = null;
+        rotCallback = null;
+        rotTicks = 0;
+    }
+
+    /**
      * Polar config uses KillAura Strafe true / Strict false: the server sees
      * the silent rotation yaw, so the movement vector has to be rebuilt against
      * that yaw instead of the old client yaw. Without this, moving hits flag.
@@ -541,6 +610,7 @@ public class Mace extends Module {
         };
 
         switch (rotationMode.get()) {
+            case Smooth -> startSmoothRotation(target, yaw, pitch, attack);
             case Silent -> Rotations.rotate(yaw, pitch, 100, attack);
             case Client -> {
                 mc.player.setYaw((float) yaw);
