@@ -160,9 +160,10 @@ public class Spear extends Module {
 
         if (target != null) {
             event.cancel();
-            Rotations.rotate(Rotations.getYaw(target), Rotations.getPitch(target, Target.Body), 100, () -> {
-                if (mc.player == null || mc.interactionManager == null || !target.isAlive()) return;
-                lungeStrike(target);
+            final Entity finalTarget = target;
+            Rotations.rotate(Rotations.getYaw(finalTarget), Rotations.getPitch(finalTarget, Target.Body), 100, () -> {
+                if (mc.player == null || mc.interactionManager == null || !finalTarget.isAlive()) return;
+                lungeStrike(finalTarget);
             });
         } else {
             // No target: just hold the Lunge spear ready for the next attack.
