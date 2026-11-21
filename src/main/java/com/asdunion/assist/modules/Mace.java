@@ -70,6 +70,27 @@ public class Mace extends Module {
         .build()
     );
 
+    private final Setting<Boolean> postLandingSlam = sgGeneral.add(new BoolSetting.Builder()
+        .name("post-landing-slam")
+        .description("Keep the slam swap active briefly after landing. Helps on high-ping servers where the server still sees you airborne when it processes the hit.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Integer> postLandingTicks = sgGeneral.add(new IntSetting.Builder()
+        .name("post-landing-ticks")
+        .description("How many ticks after landing to still use the slam mace. Raise this if the swap fires too early on a laggy connection.")
+        .defaultValue(5)
+        .min(0)
+        .max(20)
+        .sliderRange(0, 20)
+        .visible(postLandingSlam::get)
+        .build()
+    );
+
+    private boolean wasOnGround = true;
+    private float peakFall;
+    private int landingGrace;
     private int prevSlot = -1;
     private int backTimer;
     private boolean awaitingBack;
@@ -82,6 +103,7 @@ public class Mace extends Module {
     @Override
     public void onDeactivate() {
         restoreOwnSlot();
+        resetFallTracking();
     }
 
     @EventHandler
@@ -113,14 +135,29 @@ public class Mace extends Module {
 
     @EventHandler
     private void onTick(TickEvent.Post event) {
-        if (!awaitingBack) return;
-
         // TickEvent.Post also fires without a world (e.g. after a disconnect).
         if (mc.player == null || mc.interactionManager == null) {
             clearSwap();
+            resetFallTracking();
             return;
         }
 
+        if (landingGrace > 0) landingGrace--;
+
+        // Remember a real fall while airborne, then open a short grace window on landing.
+        boolean onGround = mc.player.isOnGround();
+        boolean validFall = !mc.player.isGliding() && !mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING);
+        if (onGround) {
+            if (!wasOnGround && validFall && peakFall > slamThreshold.get().floatValue() && postLandingSlam.get()) {
+                landingGrace = postLandingTicks.get();
+            }
+            peakFall = 0;
+        } else if (validFall) {
+            peakFall = Math.max(peakFall, mc.player.fallDistance);
+        }
+        wasOnGround = onGround;
+
+        if (!awaitingBack) return;
         if (backTimer-- > 0) return;
         restoreOwnSlot();
     }
@@ -136,6 +173,12 @@ public class Mace extends Module {
         awaitingBack = false;
         backTimer = 0;
         prevSlot = -1;
+    }
+
+    private void resetFallTracking() {
+        wasOnGround = true;
+        peakFall = 0;
+        landingGrace = 0;
     }
 
     /**
@@ -154,12 +197,21 @@ public class Mace extends Module {
     }
 
     /**
-     * Vanilla mace smash conditions: airborne, not gliding, no Slow Falling,
-     * and more than 1.5 blocks of accumulated fall distance.
+     * Vanilla smash conditions, plus an optional short grace window after landing:
+     * on a laggy server the server may still consider the hit airborne when it
+     * processes the attack packet, even though the client already touched down.
      */
     private boolean canSmash() {
-        if (mc.player.isOnGround() || mc.player.isGliding()) return false;
-        if (mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING)) return false;
+        if (mc.player.isGliding() || mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING)) return false;
+
+        if (landingGrace > 0) return true;
+
+        if (mc.player.isOnGround()) {
+            // Same-tick landing: the tick handler resets peakFall, so this covers
+            // a click that lands between the physics tick and the next frame.
+            return postLandingSlam.get() && peakFall > slamThreshold.get().floatValue();
+        }
+
         return mc.player.fallDistance > slamThreshold.get().floatValue();
     }
 

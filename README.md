@@ -17,6 +17,8 @@ Settings (all configurable in the module's ClickGUI screen):
 - `slam-threshold` — fall distance required for a smash (default 1.5).
 - `swap-back-delay` — ticks before restoring your old item (default 2).
 - `breach-on-ground` / `density-on-slam` — prefer the matching enchantment.
+- `post-landing-slam` (on by default) — for latency servers: after a real fall, keep using the slam mace for a short window *after you land*, because the server may still see you airborne when it processes your hit.
+- `post-landing-ticks` (default 5) — size of that window in ticks. Raise it if your ping is high and the slam still doesn't register; set it to 0 to disable the grace without hiding the option.
 
 ## Versions
 
