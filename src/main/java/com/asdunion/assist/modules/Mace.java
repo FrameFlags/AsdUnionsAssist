@@ -4,6 +4,7 @@ import com.asdunion.assist.AsdUnionsAssist;
 import meteordevelopment.meteorclient.events.entity.player.AttackEntityEvent;
 import meteordevelopment.meteorclient.events.entity.player.DoAttackEvent;
 import meteordevelopment.meteorclient.events.entity.player.PlayerMoveEvent;
+import meteordevelopment.meteorclient.events.entity.player.SendMovementPacketsEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.DoubleSetting;
@@ -185,8 +186,8 @@ public class Mace extends Module {
 
     private final Setting<RotationMode> rotationMode = sgTargeting.add(new EnumSetting.Builder<RotationMode>()
         .name("rotation-mode")
-        .description("Smooth turns your real view gradually (movement and server stay in sync); Silent rotates the camera only; Client snaps your view; None does not rotate.")
-        .defaultValue(RotationMode.Smooth)
+        .description("Silent smoothly turns the server-facing camera while your view stays put; Smooth turns your real view; Client snaps your view; None does not rotate.")
+        .defaultValue(RotationMode.Silent)
         .visible(autoTarget::get)
         .build()
     );
@@ -198,7 +199,7 @@ public class Mace extends Module {
         .min(1)
         .max(20)
         .sliderRange(1, 20)
-        .visible(() -> autoTarget.get() && rotationMode.get() == RotationMode.Smooth)
+        .visible(() -> autoTarget.get() && (rotationMode.get() == RotationMode.Smooth || rotationMode.get() == RotationMode.Silent))
         .build()
     );
 
@@ -267,6 +268,14 @@ public class Mace extends Module {
     private int rotTicks, rotDuration;
     private Runnable rotCallback;
 
+    private boolean silentRotating;
+    private Entity silentTarget;
+    private float silentYaw, silentPitch;
+    private float silentTargetYaw, silentTargetPitch;
+    private int silentTicks;
+    private Runnable silentCallback;
+    private float savedYaw, savedPitch;
+
     public Mace() {
         super(AsdUnionsAssist.CATEGORY, "mace",
             "Attribute-swaps to your best mace on attack and auto-targets missed clicks with a perfect rotation.");
@@ -279,6 +288,7 @@ public class Mace extends Module {
         resetElytra();
         strafeFixTicksLeft = 0;
         cancelRotation();
+        cancelSilentRotation();
     }
 
     /**
@@ -316,7 +326,7 @@ public class Mace extends Module {
 
         switch (rotationMode.get()) {
             case Smooth -> startSmoothRotation(target, yaw, pitch, attack);
-            case Silent -> Rotations.rotate(yaw, pitch, 100, attack);
+            case Silent -> startSilentRotation(target, attack);
             case Client -> {
                 mc.player.setYaw((float) yaw);
                 mc.player.setPitch((float) pitch);
@@ -455,6 +465,7 @@ public class Mace extends Module {
      */
     @EventHandler(priority = EventPriority.HIGH)
     private void onTickPre(TickEvent.Pre event) {
+        updateSilentRotation();
         if (rotatingTarget == null || mc.player == null) return;
         if (!rotatingTarget.isAlive() || rotTicks > rotDuration + 10) {
             cancelRotation();
@@ -497,6 +508,77 @@ public class Mace extends Module {
         rotTicks = 0;
     }
 
+    // ── Silent rotation: converge on the target's hitbox centre, then hit ─────
+
+    private void startSilentRotation(Entity target, Runnable callback) {
+        if (mc.player == null) {
+            if (callback != null) callback.run();
+            return;
+        }
+        silentRotating = true;
+        silentTarget = target;
+        silentYaw = mc.player.getYaw();
+        silentPitch = mc.player.getPitch();
+        silentTicks = 0;
+        silentCallback = callback;
+    }
+
+    /** Step the server-facing angles toward the target's hitbox middle region. */
+    private void updateSilentRotation() {
+        if (!silentRotating || mc.player == null) return;
+        if (silentTarget == null || !silentTarget.isAlive() || silentTicks >= 30) {
+            cancelSilentRotation();
+            return;
+        }
+
+        silentTicks++;
+        silentTargetYaw = (float) Rotations.getYaw(silentTarget);
+        silentTargetPitch = (float) Rotations.getPitch(silentTarget, Target.Body);
+
+        // Converge over turn-ticks; recomputed every tick so a moving target is
+        // tracked instead of aiming at a stale position.
+        float remaining = Math.max(1, turnTicks.get() - silentTicks + 1);
+        float alpha = 1f / remaining;
+        silentYaw += MathHelper.wrapDegrees(silentTargetYaw - silentYaw) * alpha;
+        silentPitch += (silentTargetPitch - silentPitch) * alpha;
+    }
+
+    private boolean silentAligned() {
+        return Math.abs(MathHelper.wrapDegrees(silentTargetYaw - silentYaw)) <= 2f
+            && Math.abs(silentTargetPitch - silentPitch) <= 2f;
+    }
+
+    /** Use this tick's silent yaw for movement so position and yaw stay consistent. */
+    @EventHandler(priority = EventPriority.HIGH)
+    private void onSendMovementPre(SendMovementPacketsEvent.Pre event) {
+        if (!silentRotating || mc.player == null) return;
+        savedYaw = mc.player.getYaw();
+        savedPitch = mc.player.getPitch();
+        mc.player.setYaw(silentYaw);
+        mc.player.setPitch(silentPitch);
+    }
+
+    /** Restore the real view, and hit only once the rotation truly faces the target. */
+    @EventHandler(priority = EventPriority.HIGH)
+    private void onSendMovementPost(SendMovementPacketsEvent.Post event) {
+        if (!silentRotating || mc.player == null) return;
+        mc.player.setYaw(savedYaw);
+        mc.player.setPitch(savedPitch);
+
+        if (silentAligned() || silentTicks >= 30) {
+            Runnable callback = silentCallback;
+            cancelSilentRotation();
+            if (callback != null) callback.run();
+        }
+    }
+
+    private void cancelSilentRotation() {
+        silentRotating = false;
+        silentTarget = null;
+        silentCallback = null;
+        silentTicks = 0;
+    }
+
     /**
      * Polar config uses KillAura Strafe true / Strict false: the server sees
      * the silent rotation yaw, so the movement vector has to be rebuilt against
@@ -504,15 +586,19 @@ public class Mace extends Module {
      */
     @EventHandler
     private void onPlayerMove(PlayerMoveEvent event) {
-        if (!strafeFix.get() || strafeFixTicksLeft <= 0) return;
         if (mc.player == null || event.movement == null) return;
+
+        double correctionYaw;
+        if (silentRotating) correctionYaw = silentYaw;
+        else if (strafeFix.get() && strafeFixTicksLeft > 0) correctionYaw = strafeFixYaw;
+        else return;
 
         double mx = event.movement.x;
         double mz = event.movement.z;
         if (mx * mx + mz * mz < 1.0E-8) return;
 
         double oldYaw = Math.toRadians(mc.player.getYaw());
-        double newYaw = Math.toRadians(strafeFixYaw);
+        double newYaw = Math.toRadians(correctionYaw);
 
         // Decompose into forward/strafe relative to the old yaw, then rebuild
         // with the rotation yaw, preserving speed and vertical motion.
@@ -611,7 +697,7 @@ public class Mace extends Module {
 
         switch (rotationMode.get()) {
             case Smooth -> startSmoothRotation(target, yaw, pitch, attack);
-            case Silent -> Rotations.rotate(yaw, pitch, 100, attack);
+            case Silent -> startSilentRotation(target, attack);
             case Client -> {
                 mc.player.setYaw((float) yaw);
                 mc.player.setPitch((float) pitch);
