@@ -26,8 +26,11 @@ import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.SpawnGroup;
 import net.minecraft.entity.effect.StatusEffects;
 import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
 import net.minecraft.item.MaceItem;
+import net.minecraft.network.packet.c2s.play.ClientCommandC2SPacket;
 import net.minecraft.registry.Registries;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.EntityHitResult;
 import net.minecraft.util.math.Box;
@@ -47,6 +50,13 @@ public class Mace extends Module {
         Silent,
         Client,
         None
+    }
+
+    private enum ElytraState {
+        Idle,
+        Dropping,
+        WaitingOutcome,
+        Rescuing
     }
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
@@ -178,12 +188,44 @@ public class Mace extends Module {
         .build()
     );
 
+    private final Setting<Boolean> elytraMacing = sgTargeting.add(new BoolSetting.Builder()
+        .name("elytra-macing")
+        .description("While gliding, auto stop flying, lock the nearest target and smash it with the mace - no click needed.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Boolean> windChargeRescue = sgTargeting.add(new BoolSetting.Builder()
+        .name("wind-charge-rescue")
+        .description("If the elytra mace hit fails, throw a Wind Charge at the ground to cancel fall damage.")
+        .defaultValue(true)
+        .visible(elytraMacing::get)
+        .build()
+    );
+
+    private final Setting<Integer> windChargeDelay = sgTargeting.add(new IntSetting.Builder()
+        .name("wind-charge-delay")
+        .description("Ticks to wait after a failed mace hit before throwing the rescue Wind Charge.")
+        .defaultValue(4)
+        .min(0)
+        .max(20)
+        .sliderRange(0, 20)
+        .visible(() -> elytraMacing.get() && windChargeRescue.get())
+        .build()
+    );
+
     private boolean wasOnGround = true;
     private float peakFall;
     private int landingGrace;
     private int prevSlot = -1;
     private int backTimer;
     private boolean awaitingBack;
+
+    private ElytraState elytraState = ElytraState.Idle;
+    private Entity elytraTarget;
+    private int elytraTicks;
+    private int elytraCooldown;
+    private boolean elytraAttackConfirmed;
 
     public Mace() {
         super(AsdUnionsAssist.CATEGORY, "mace",
@@ -194,6 +236,7 @@ public class Mace extends Module {
     public void onDeactivate() {
         restoreOwnSlot();
         resetFallTracking();
+        resetElytra();
     }
 
     /**
@@ -245,6 +288,9 @@ public class Mace extends Module {
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
         Entity target = event.entity;
         if (!isValidTarget(target)) return;
+        if (elytraState == ElytraState.WaitingOutcome && target == elytraTarget) {
+            elytraAttackConfirmed = true;
+        }
         performSwap(target);
     }
 
@@ -335,6 +381,8 @@ public class Mace extends Module {
             return;
         }
 
+        updateElytraMacing();
+
         if (landingGrace > 0) landingGrace--;
 
         boolean onGround = mc.player.isOnGround();
@@ -352,6 +400,124 @@ public class Mace extends Module {
         if (!awaitingBack) return;
         if (backTimer-- > 0) return;
         restoreOwnSlot();
+    }
+
+    // ── Elytra macing ─────────────────────────────────────────────────────────
+
+    private void updateElytraMacing() {
+        if (elytraCooldown > 0) elytraCooldown--;
+
+        if (!elytraMacing.get() || mc.world == null) {
+            resetElytra();
+            return;
+        }
+
+        switch (elytraState) {
+            case Idle -> {
+                if (!mc.player.isGliding() || elytraCooldown > 0) return;
+
+                Entity target = findTarget();
+                if (target == null) return;
+
+                // START_FALL_FLYING is a toggle at 1.21.11: sending it while
+                // gliding stops flight server-side (Meteor's ElytraFly does this).
+                mc.player.networkHandler.sendPacket(new ClientCommandC2SPacket(mc.player, ClientCommandC2SPacket.Mode.START_FALL_FLYING));
+                mc.player.setVelocity(0, 0, 0);
+
+                elytraTarget = target;
+                elytraState = ElytraState.Dropping;
+                elytraTicks = 0;
+            }
+            case Dropping -> {
+                elytraTicks++;
+                if (elytraTarget == null || !elytraTarget.isAlive()) {
+                    resetElytra();
+                    return;
+                }
+                // Smash as soon as the fall is high enough, but don't wait
+                // forever if we are too low to build fall distance.
+                if (canSmash() || elytraTicks >= 20) {
+                    elytraAttackConfirmed = false;
+                    elytraTicks = 0;
+                    elytraState = ElytraState.WaitingOutcome;
+                    strikeTarget(elytraTarget);
+                }
+            }
+            case WaitingOutcome -> {
+                elytraTicks++;
+                if (elytraAttackConfirmed) {
+                    finishElytra();
+                    return;
+                }
+                if (elytraTicks >= windChargeDelay.get()) {
+                    if (windChargeRescue.get() && !mc.player.isOnGround() && mc.player.fallDistance > 2) {
+                        throwWindChargeAtGround();
+                        elytraTicks = 0;
+                        elytraState = ElytraState.Rescuing;
+                    } else {
+                        finishElytra();
+                    }
+                }
+            }
+            case Rescuing -> {
+                elytraTicks++;
+                if (mc.player.isOnGround() || elytraTicks > 40) finishElytra();
+            }
+        }
+    }
+
+    /** Same rotation + callback + swap + attack sequence as a normal click. */
+    private void strikeTarget(Entity target) {
+        double yaw = Rotations.getYaw(target);
+        double pitch = Rotations.getPitch(target, Target.Body);
+
+        Runnable attack = () -> {
+            if (!isActive() || mc.player == null || mc.interactionManager == null) return;
+            if (!target.isAlive()) return;
+            performSwap(target);
+            mc.interactionManager.attackEntity(mc.player, target);
+            mc.player.swingHand(Hand.MAIN_HAND);
+        };
+
+        switch (rotationMode.get()) {
+            case Silent -> Rotations.rotate(yaw, pitch, 100, attack);
+            case Client -> {
+                mc.player.setYaw((float) yaw);
+                mc.player.setPitch((float) pitch);
+                Rotations.rotate(yaw, pitch, 100, attack);
+            }
+            case None -> attack.run();
+        }
+    }
+
+    /** Meteor NoFall-style wind charge throw: aim at the ground below and use it. */
+    private void throwWindChargeAtGround() {
+        var wind = InvUtils.findInHotbar(Items.WIND_CHARGE);
+        if (!wind.found()) return;
+
+        BlockPos ground = mc.player.getBlockPos().down();
+        Rotations.rotate(Rotations.getYaw(ground), Rotations.getPitch(ground), 10, true, () -> {
+            if (!isActive() || mc.player == null || mc.interactionManager == null) return;
+            if (wind.isOffhand()) {
+                mc.interactionManager.interactItem(mc.player, Hand.OFF_HAND);
+            } else {
+                InvUtils.swap(wind.slot(), true);
+                mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
+                InvUtils.swapBack();
+            }
+        });
+    }
+
+    private void finishElytra() {
+        resetElytra();
+        elytraCooldown = 30;
+    }
+
+    private void resetElytra() {
+        elytraState = ElytraState.Idle;
+        elytraTarget = null;
+        elytraTicks = 0;
+        elytraAttackConfirmed = false;
     }
 
     private void restoreOwnSlot() {
