@@ -26,7 +26,9 @@ Settings: `slam-threshold`, `swap-back-delay`, `players-only`, `breach-on-ground
 
 The build files follow the same proven pattern as the other 1.21.11 mods in this workspace.
 Meteor is consumed with `modImplementation` from `maven.meteordev.org` and is **not** shaded
-into the addon JAR.
+into the addon JAR. Meteor only publishes snapshots for addon development, so
+`1.21.11-SNAPSHOT` is used; it currently resolves to build 86 (verified byte-identical to the
+released jar). If Meteor republishes that snapshot, CI will catch any API drift.
 
 ## Building
 

@@ -63,6 +63,7 @@ public class Mace extends Module {
         .build()
     );
 
+    private int prevSlot = -1;
     private int backTimer;
     private boolean awaitingBack;
 
@@ -73,20 +74,13 @@ public class Mace extends Module {
 
     @Override
     public void onDeactivate() {
-        // Don't leave the player stuck holding the mace, or leave Meteor's
-        // global previousSlot set for other modules to trip over.
-        if (awaitingBack) {
-            if (mc.player != null && mc.interactionManager != null) InvUtils.swapBack();
-            else InvUtils.previousSlot = -1;
-        }
-        awaitingBack = false;
-        backTimer = 0;
+        restoreOwnSlot();
     }
 
     @EventHandler
     private void onAttackEntity(AttackEntityEvent event) {
         if (awaitingBack) return;
-        if (mc.player == null || mc.world == null) return;
+        if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
 
         Entity target = event.entity;
         if (target == null || target == mc.player) return;
@@ -99,7 +93,13 @@ public class Mace extends Module {
 
         // Attribute swap: sync the new carried item to the server before the attack packet
         // is sent, then restore it after the server has processed the hit.
-        if (!InvUtils.swap(slot, true)) return;
+        // Track the original slot ourselves - InvUtils' static previousSlot is shared with
+        // Meteor's own AttributeSwap and must not be relied on here.
+        prevSlot = mc.player.getInventory().getSelectedSlot();
+        if (!InvUtils.swap(slot, false)) {
+            prevSlot = -1;
+            return;
+        }
         awaitingBack = true;
         backTimer = swapBackDelay.get();
     }
@@ -109,22 +109,31 @@ public class Mace extends Module {
         if (!awaitingBack) return;
 
         // TickEvent.Post also fires without a world (e.g. after a disconnect).
-        // InvUtils.swapBack() is not null-safe, so abandon the pending swap.
         if (mc.player == null || mc.interactionManager == null) {
-            awaitingBack = false;
-            backTimer = 0;
-            InvUtils.previousSlot = -1;
+            clearSwap();
             return;
         }
 
         if (backTimer-- > 0) return;
-        InvUtils.swapBack();
+        restoreOwnSlot();
+    }
+
+    private void restoreOwnSlot() {
+        if (awaitingBack && prevSlot != -1 && mc.player != null && mc.interactionManager != null) {
+            InvUtils.swap(prevSlot, false);
+        }
+        clearSwap();
+    }
+
+    private void clearSwap() {
         awaitingBack = false;
+        backTimer = 0;
+        prevSlot = -1;
     }
 
     /**
      * Vanilla mace smash conditions: airborne, not gliding, no Slow Falling,
-     * and enough accumulated fall distance.
+     * and more than 1.5 blocks of accumulated fall distance.
      */
     private boolean canSmash() {
         if (mc.player.isOnGround() || mc.player.isGliding()) return false;
