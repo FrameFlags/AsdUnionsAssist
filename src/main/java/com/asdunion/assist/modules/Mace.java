@@ -5,6 +5,7 @@ import meteordevelopment.meteorclient.events.entity.player.AttackEntityEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.DoubleSetting;
+import meteordevelopment.meteorclient.settings.EntityTypeListSetting;
 import meteordevelopment.meteorclient.settings.IntSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
@@ -14,10 +15,15 @@ import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityType;
+import net.minecraft.entity.SpawnGroup;
 import net.minecraft.entity.effect.StatusEffects;
-import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.MaceItem;
+import net.minecraft.registry.Registries;
+
+import java.util.HashSet;
+import java.util.Set;
 
 public class Mace extends Module {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
@@ -42,10 +48,11 @@ public class Mace extends Module {
         .build()
     );
 
-    private final Setting<Boolean> playersOnly = sgGeneral.add(new BoolSetting.Builder()
-        .name("players-only")
-        .description("Only swap when the attack target is a player.")
-        .defaultValue(true)
+    private final Setting<Set<EntityType<?>>> entities = sgGeneral.add(new EntityTypeListSetting.Builder()
+        .name("entities")
+        .description("Attack these entity types. Use Meteor's entity picker; groups like 'animal' and 'monster' work too.")
+        .onlyAttackable()
+        .defaultValue(defaultEntities().toArray(new EntityType[0]))
         .build()
     );
 
@@ -69,7 +76,7 @@ public class Mace extends Module {
 
     public Mace() {
         super(AsdUnionsAssist.CATEGORY, "mace",
-            "Attribute-swaps to your best mace when you attack a player: Breach on the ground, Density for smashes.");
+            "Attribute-swaps to your best mace when you attack a selected entity: Breach on the ground, Density for smashes.");
     }
 
     @Override
@@ -84,7 +91,7 @@ public class Mace extends Module {
 
         Entity target = event.entity;
         if (target == null || target == mc.player) return;
-        if (playersOnly.get() && !(target instanceof PlayerEntity)) return;
+        if (!entities.get().contains(target.getType())) return;
 
         boolean slam = canSmash();
         int slot = findMaceSlot(slam);
@@ -129,6 +136,21 @@ public class Mace extends Module {
         awaitingBack = false;
         backTimer = 0;
         prevSlot = -1;
+    }
+
+    /**
+     * Default selection for the entity picker: all animals (creatures), all
+     * hostile mobs (monsters), and players.
+     */
+    private static Set<EntityType<?>> defaultEntities() {
+        Set<EntityType<?>> types = new HashSet<>();
+        for (EntityType<?> type : Registries.ENTITY_TYPE) {
+            SpawnGroup group = type.getSpawnGroup();
+            if (type == EntityType.PLAYER || group == SpawnGroup.CREATURE || group == SpawnGroup.MONSTER) {
+                types.add(type);
+            }
+        }
+        return types;
     }
 
     /**

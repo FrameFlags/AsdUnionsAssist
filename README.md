@@ -12,7 +12,11 @@ When enabled, attacking a player with left click performs an **attribute swap**:
 - **Smash eligible** (airborne, fall distance >= 1.5, not gliding, no Slow Falling) → prefers a **Density** mace (fall-damage scaling).
 - With no enchanted mace, it falls back to any mace in the hotbar. With no mace at all, it does nothing.
 
-Settings: `slam-threshold`, `swap-back-delay`, `players-only`, `breach-on-ground`, `density-on-slam`.
+Settings (all configurable in the module's ClickGUI screen):
+- `entities` — Meteor's entity picker. Defaults to **all animals, all hostile mobs, and players**; you can deselect any type or use the picker's group shortcuts (`animal`, `monster`, `wateranimal`, `ambient`, `misc`).
+- `slam-threshold` — fall distance required for a smash (default 1.5).
+- `swap-back-delay` — ticks before restoring your old item (default 2).
+- `breach-on-ground` / `density-on-slam` — prefer the matching enchantment.
 
 ## Versions
 
