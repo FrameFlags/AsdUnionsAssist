@@ -1,6 +1,7 @@
 {
   "required": true,
   "package": "com.asdunion.assist.mixins",
+  "refmap": "asdunions-assist.refmap.json",
   "compatibilityLevel": "JAVA_21",
   "client": [
     "WindChargeEntityMixin"
