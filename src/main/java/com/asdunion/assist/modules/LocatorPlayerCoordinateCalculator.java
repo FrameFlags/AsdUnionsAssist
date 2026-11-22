@@ -37,11 +37,12 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
-/**
- * Reads the locator bar waypoint data, records every player position to disk,
- * and plots the history on a map with hover tooltips and click-to-copy.
- */
+/** Locator-bar based persistent coordinate tracker with a live map. */
 public class LocatorPlayerCoordinateCalculator extends Module {
+    private static final int WHITE = 0xFFFFFFFF;
+    private static final int GREY = 0xFFAAAAAA;
+    private static final int GREEN = 0xFF00FF00;
+
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final SettingGroup sgTracker = settings.createGroup("Tracker");
 
@@ -68,12 +69,12 @@ public class LocatorPlayerCoordinateCalculator extends Module {
 
     private final Setting<Integer> mapSize = sgTracker.add(new IntSetting.Builder()
         .name("map-size").description("Map size in pixels.")
-        .defaultValue(300).min(160).max(700).sliderRange(160, 700)
+        .defaultValue(320).min(160).max(700).sliderRange(160, 700)
         .visible(showMap::get).build()
     );
 
     private final Setting<Boolean> trackSelf = sgTracker.add(new BoolSetting.Builder()
-        .name("track-self").description("Record your own positions too.")
+        .name("track-self").description("Record your own positions too (green dot).")
         .defaultValue(true).build()
     );
 
@@ -92,9 +93,16 @@ public class LocatorPlayerCoordinateCalculator extends Module {
         .defaultValue(500).min(10).max(5000).sliderRange(10, 2000).build()
     );
 
-    private record Visit(String uuid, String player, String dimension, double x, double y, double z, long time, int color) {}
+    private record Visit(String uuid, String player, String dimension, double x, double y, double z,
+                         double heading, long time, int color, boolean self) {}
+
     private record Entry(String name, double x, double y, double z, double distance, boolean exact) {}
-    private record Dot(int x, int y, Visit visit) {}
+
+    private record Point(double x, double y, double z, double heading, int color, Visit visit, boolean live) {}
+
+    private record Dot(int x, int y, Point point) {}
+
+    private record Coordinates(double x, double y, double z, boolean exact) {}
 
     private final Map<String, List<Visit>> visits = new LinkedHashMap<>();
     private final List<Dot> dots = new ArrayList<>();
@@ -124,9 +132,27 @@ public class LocatorPlayerCoordinateCalculator extends Module {
 
         String dimension = mc.world.getRegistryKey().getValue().getPath();
 
+        // Correct names on records saved before the tab list was available.
+        for (Map.Entry<String, List<Visit>> saved : visits.entrySet()) {
+            if (!saved.getKey().startsWith("p-")) continue;
+            try {
+                UUID uuid = UUID.fromString(saved.getKey().substring(2));
+                String realName = resolveName(uuid);
+                if (realName == null || realName.equals(saved.getValue().get(0).player())) continue;
+                for (int i = 0; i < saved.getValue().size(); i++) {
+                    Visit v = saved.getValue().get(i);
+                    saved.getValue().set(i, new Visit(v.uuid(), realName, v.dimension(), v.x(), v.y(),
+                        v.z(), v.heading(), v.time(), v.color(), v.self()));
+                }
+                dirty = true;
+            } catch (IllegalArgumentException ignored) {
+                // Not a UUID-keyed player record.
+            }
+        }
+
         if (trackSelf.get()) {
-            record(mc.player.getName().getString(), "self-" + dimension, dimension,
-                mc.player.getX(), mc.player.getY(), mc.player.getZ());
+            record("You", "self", dimension, mc.player.getX(), mc.player.getY(), mc.player.getZ(),
+                mc.player.getYaw(), true);
         }
 
         ClientWaypointHandler handler = mc.getNetworkHandler().getWaypointHandler();
@@ -138,15 +164,20 @@ public class LocatorPlayerCoordinateCalculator extends Module {
             Coordinates coords = coordinates(waypoint);
             if (coords == null) return;
 
-            String key = id.get().toString();
+            String key = "p-" + id.get();
             String name = resolveName(id.get());
-            record(name, key, dimension, coords.x(), coords.y(), coords.z());
+            List<Visit> list = visits.get(key);
+            double heading = list == null || list.isEmpty() ? Double.NaN
+                : headingTowards(list.get(list.size() - 1), coords.x(), coords.z());
+
+            record(name, key, dimension, coords.x(), coords.y(), coords.z(), heading, false);
         });
 
-        if (dirty && tickCounter % 100 == 0) save();
+        if (dirty) save();
     }
 
-    private void record(String name, String key, String dimension, double x, double y, double z) {
+    private void record(String name, String key, String dimension, double x, double y, double z,
+                        double heading, boolean self) {
         List<Visit> list = visits.computeIfAbsent(key, k -> new ArrayList<>());
 
         if (!list.isEmpty()) {
@@ -155,14 +186,19 @@ public class LocatorPlayerCoordinateCalculator extends Module {
             if (last.dimension().equals(dimension) && Math.sqrt(dx * dx + dz * dz) < minDistance.get()) return;
         }
 
-        int colour = (name.hashCode() & 0x00FFFFFF) | 0xFF000000;
-        list.add(new Visit(key, name, dimension, x, y, z, System.currentTimeMillis(), colour));
-
+        int colour = self ? GREEN : ((name.hashCode() & 0x00FFFFFF) | 0xFF000000);
+        list.add(new Visit(key, name, dimension, x, y, z, heading, System.currentTimeMillis(), colour, self));
         while (list.size() > maxPerPlayer.get()) list.remove(0);
         dirty = true;
     }
 
-    // ── Current-position HUD ──────────────────────────────────────────────────
+    private static double headingTowards(Visit from, double x, double z) {
+        double dx = x - from.x(), dz = z - from.z();
+        if (dx * dx + dz * dz < 1.0E-4) return Double.NaN;
+        return Math.toDegrees(Math.atan2(-dx, dz));
+    }
+
+    // ── HUD ───────────────────────────────────────────────────────────────────
 
     @EventHandler
     private void onRender2D(Render2DEvent event) {
@@ -170,13 +206,13 @@ public class LocatorPlayerCoordinateCalculator extends Module {
             List<Entry> entries = calculate();
             if (entries.isEmpty()) {
                 event.drawContext.drawTextWithShadow(mc.textRenderer,
-                    Text.literal("No players in locator range"), 4, 4, 0xAAAAAA);
+                    Text.literal("No players in locator range"), 4, 4, GREY);
             }
             int y = 4;
             for (Entry entry : entries) {
                 String line = String.format("%s%s  %.0f, %.0f, %.0f  [%.0fm]",
                     entry.exact() ? "" : "~", entry.name(), entry.x(), entry.y(), entry.z(), entry.distance());
-                event.drawContext.drawTextWithShadow(mc.textRenderer, Text.literal(line), 4, y, 0xFFFFFF);
+                event.drawContext.drawTextWithShadow(mc.textRenderer, Text.literal(line), 4, y, WHITE);
                 y += 10;
             }
         }
@@ -203,11 +239,14 @@ public class LocatorPlayerCoordinateCalculator extends Module {
         return out;
     }
 
-    // ── Tracker map ───────────────────────────────────────────────────────────
+    // ── Map ───────────────────────────────────────────────────────────────────
 
     private void drawMap(Render2DEvent event) {
         dots.clear();
         if (mc.player == null) return;
+
+        List<Point> points = collectPoints();
+        if (points.isEmpty()) return;
 
         int size = mapSize.get();
         int x0 = event.screenWidth - size - 8;
@@ -215,58 +254,105 @@ public class LocatorPlayerCoordinateCalculator extends Module {
         if (x0 < 4) return;
 
         event.drawContext.fill(x0, y0, x0 + size, y0 + size, 0x90000000);
-        event.drawContext.fill(x0, y0, x0 + size, y0 + 1, 0xFFAAAAAA);
-        event.drawContext.fill(x0, y0 + size - 1, x0 + size, y0 + size, 0xFFAAAAAA);
-        event.drawContext.fill(x0, y0, x0 + 1, y0 + size, 0xFFAAAAAA);
-        event.drawContext.fill(x0 + size - 1, y0, x0 + size, y0 + size, 0xFFAAAAAA);
-        event.drawContext.drawTextWithShadow(mc.textRenderer, Text.literal("Player locations"), x0 + 4, y0 + 4, 0xFFFFFF);
+        event.drawContext.fill(x0, y0, x0 + size, y0 + 1, GREY);
+        event.drawContext.fill(x0, y0 + size - 1, x0 + size, y0 + size, GREY);
+        event.drawContext.fill(x0, y0, x0 + 1, y0 + size, GREY);
+        event.drawContext.fill(x0 + size - 1, y0, x0 + size, y0 + size, GREY);
+        event.drawContext.drawTextWithShadow(mc.textRenderer, Text.literal("Player locations"), x0 + 4, y0 + 3, WHITE);
 
-        // Player marker at centre; derive scale from the farthest saved spot.
-        double px = mc.player.getX(), pz = mc.player.getZ();
-        double extent = 200;
-        for (List<Visit> list : visits.values()) {
-            for (Visit v : list) {
-                extent = Math.max(extent, Math.max(Math.abs(v.x() - px), Math.abs(v.z() - pz)));
-            }
+        double minX = points.get(0).x(), maxX = minX, minZ = points.get(0).z(), maxZ = minZ;
+        for (Point p : points) {
+            minX = Math.min(minX, p.x()); maxX = Math.max(maxX, p.x());
+            minZ = Math.min(minZ, p.z()); maxZ = Math.max(maxZ, p.z());
         }
-        double scale = (size - 24) / (2 * extent);
+        double span = Math.max(80, Math.max(maxX - minX, maxZ - minZ) * 1.2);
+        double scale = (size - 24) / span;
+        double midX = (minX + maxX) / 2, midZ = (minZ + maxZ) / 2;
         int cx = x0 + size / 2, cy = y0 + size / 2;
 
-        event.drawContext.fill(cx - 2, cy - 2, cx + 3, cy + 3, 0xFFFFFFFF);
+        double mouseX = mc.mouse.getX(), mouseY = mc.mouse.getY();
+        Point hovered = null;
 
-        double mouseX = mc.mouse.getX();
-        double mouseY = mc.mouse.getY();
-        Visit hovered = null;
+        for (Point p : points) {
+            int px = cx + (int) ((p.x() - midX) * scale);
+            int py = cy + (int) ((p.z() - midZ) * scale);
+            if (px < x0 + 2 || px > x0 + size - 2 || py < y0 + 2 || py > y0 + size - 2) continue;
+
+            event.drawContext.fill(px - 2, py - 2, px + 3, py + 3, p.color());
+            drawArrow(event, px, py, p.heading(), p.color());
+            dots.add(new Dot(px, py, p));
+
+            if (Math.abs(mouseX - px) <= 6 && Math.abs(mouseY - py) <= 6) hovered = p;
+        }
+
+        if (hovered != null) drawTooltip(event, hovered, mouseX, mouseY);
+    }
+
+    /** Saved spots plus live current positions of every player (and you). */
+    private List<Point> collectPoints() {
+        List<Point> out = new ArrayList<>();
+        if (mc.player == null || mc.world == null || mc.getNetworkHandler() == null) return out;
+
+        out.add(new Point(mc.player.getX(), mc.player.getY(), mc.player.getZ(),
+            mc.player.getYaw(), GREEN, null, true));
 
         for (List<Visit> list : visits.values()) {
             for (Visit v : list) {
-                int dx = cx + (int) ((v.x() - px) * scale);
-                int dy = cy + (int) ((v.z() - pz) * scale);
-                if (dx < x0 + 2 || dx > x0 + size - 2 || dy < y0 + 2 || dy > y0 + size - 2) continue;
-
-                event.drawContext.fill(dx - 2, dy - 2, dx + 3, dy + 3, v.color());
-                dots.add(new Dot(dx, dy, v));
-
-                if (Math.abs(mouseX - dx) <= 6 && Math.abs(mouseY - dy) <= 6) hovered = v;
+                out.add(new Point(v.x(), v.y(), v.z(), v.heading(), v.color(), v, false));
             }
         }
 
-        if (hovered != null) {
-            String line1 = hovered.player() + "  " + hovered.dimension();
-            String line2 = String.format("%.0f, %.0f, %.0f", hovered.x(), hovered.y(), hovered.z());
-            String time = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
-                .withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(hovered.time()));
-            String line3 = time + "  (click to copy)";
+        ClientWaypointHandler handler = mc.getNetworkHandler().getWaypointHandler();
+        handler.forEachWaypoint(mc.player, waypoint -> {
+            Either<UUID, String> source = waypoint.getSource();
+            Optional<UUID> id = source.left();
+            if (id.isEmpty()) return;
+            Coordinates coords = coordinates(waypoint);
+            if (coords == null) return;
 
-            int tw = Math.max(mc.textRenderer.getWidth(line1),
-                Math.max(mc.textRenderer.getWidth(line2), mc.textRenderer.getWidth(line3))) + 8;
-            int tx = (int) Math.min(mouseX + 10, event.screenWidth - tw - 2);
-            int ty = (int) Math.max(mouseY - 34, 2);
-            event.drawContext.fill((int) tx, (int) ty, (int) tx + tw, (int) ty + 34, 0xFF202020);
-            event.drawContext.drawTextWithShadow(mc.textRenderer, Text.literal(line1), (int) tx + 4, (int) ty + 2, 0xFFFFFF);
-            event.drawContext.drawTextWithShadow(mc.textRenderer, Text.literal(line2), (int) tx + 4, (int) ty + 12, 0xFFFFFF);
-            event.drawContext.drawTextWithShadow(mc.textRenderer, Text.literal(line3), (int) tx + 4, (int) ty + 22, 0xAAAAAA);
+            String key = "p-" + id.get();
+            List<Visit> list = visits.get(key);
+            double heading = list == null || list.isEmpty() ? Double.NaN
+                : headingTowards(list.get(list.size() - 1), coords.x(), coords.z());
+
+            int colour = ((resolveName(id.get()).hashCode() & 0x00FFFFFF) | 0xFF000000);
+            out.add(new Point(coords.x(), coords.y(), coords.z(), heading, colour, null, true));
+        });
+        return out;
+    }
+
+    /** Short filled line showing which way someone is facing. */
+    private static void drawArrow(Render2DEvent event, int x, int y, double yawDegrees, int color) {
+        if (Double.isNaN(yawDegrees)) return;
+        double rad = Math.toRadians(yawDegrees);
+        double dx = -Math.sin(rad), dy = Math.cos(rad);
+        for (int i = 3; i <= 9; i++) {
+            int ax = x + (int) (dx * i), ay = y + (int) (dy * i);
+            event.drawContext.fill(ax, ay, ax + 1, ay + 1, color);
         }
+    }
+
+    private void drawTooltip(Render2DEvent event, Point point, double mouseX, double mouseY) {
+        String name = point.live() && point.visit() == null ? "Live position" :
+            (point.visit() == null ? "Player" : point.visit().player());
+        String dimension = point.visit() == null
+            ? mc.world.getRegistryKey().getValue().getPath() : point.visit().dimension();
+        String line1 = name + "  [" + dimension + "]";
+        String line2 = String.format("%.0f, %.0f, %.0f", point.x(), point.y(), point.z());
+        String time = point.visit() == null ? "live" :
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault())
+                .format(Instant.ofEpochMilli(point.visit().time()));
+        String line3 = time + "   (click to copy)";
+
+        int tw = Math.max(mc.textRenderer.getWidth(line1),
+            Math.max(mc.textRenderer.getWidth(line2), mc.textRenderer.getWidth(line3))) + 8;
+        int tx = (int) Math.min(mouseX + 10, event.screenWidth - tw - 2);
+        int ty = (int) Math.max(mouseY - 34, 2);
+
+        event.drawContext.fill(tx, ty, tx + tw, ty + 34, 0xFF202020);
+        event.drawContext.drawTextWithShadow(mc.textRenderer, Text.literal(line1), tx + 4, ty + 2, WHITE);
+        event.drawContext.drawTextWithShadow(mc.textRenderer, Text.literal(line2), tx + 4, ty + 12, WHITE);
+        event.drawContext.drawTextWithShadow(mc.textRenderer, Text.literal(line3), tx + 4, ty + 22, GREY);
     }
 
     @EventHandler
@@ -278,14 +364,14 @@ public class LocatorPlayerCoordinateCalculator extends Module {
         for (Dot dot : dots) {
             if (Math.abs(mouseX - dot.x()) > 6 || Math.abs(mouseY - dot.y()) > 6) continue;
 
-            Visit v = dot.visit();
-            String overworld = String.format("%.0f, %.0f, %.0f", v.x() * 8, v.y(), v.z() * 8);
-            String nether = String.format("%.0f, %.0f, %.0f", v.x() / 8, v.y(), v.z() / 8);
-            String here = String.format("%.0f, %.0f, %.0f", v.x(), v.y(), v.z());
+            Point p = dot.point();
+            String overworld = String.format("%.0f, %.0f, %.0f", p.x() * 8, p.y(), p.z() * 8);
+            String nether = String.format("%.0f, %.0f, %.0f", p.x() / 8, p.y(), p.z() / 8);
+            String here = String.format("%.0f, %.0f, %.0f", p.x(), p.y(), p.z());
+            String name = p.visit() != null ? p.visit().player() : "Live position";
 
-            mc.keyboard.setClipboard(v.player() + " @ " + here + " [" + v.dimension()
-                + "] | Overworld: " + overworld + " | Nether: " + nether);
-            info("Copied coordinates for " + v.player() + " to clipboard.");
+            mc.keyboard.setClipboard(name + " @ " + here + " | Overworld: " + overworld + " | Nether: " + nether);
+            info("Copied coordinates for " + name + " to clipboard.");
             event.cancel();
             return;
         }
@@ -293,27 +379,50 @@ public class LocatorPlayerCoordinateCalculator extends Module {
 
     // ── Waypoint helpers ──────────────────────────────────────────────────────
 
-    private record Coordinates(double x, double y, double z, boolean exact) {}
-
+    /** Handles exact positions, chunk positions and azimuth-only waypoints. */
     private Coordinates coordinates(TrackedWaypoint waypoint) {
-        Object blockPos = readField(waypoint, "pos");
-        Object chunkPos = readField(waypoint, "chunkPos");
         if (mc.player == null) return null;
 
+        Object blockPos = readField(waypoint, "pos");
         if (blockPos instanceof Vec3i pos) {
             return new Coordinates(pos.getX(), pos.getY(), pos.getZ(), true);
         }
+
+        Object chunkPos = readField(waypoint, "chunkPos");
         if (chunkPos instanceof ChunkPos chunk) {
             return new Coordinates((double) chunk.x * 16, mc.player.getY(), (double) chunk.z * 16, false);
+        }
+
+        Object azimuth = readField(waypoint, "azimuth");
+        if (azimuth instanceof Float angle) {
+            double distance = Math.sqrt(waypoint.squaredDistanceTo(mc.player));
+            double rad = Math.toRadians(angle);
+            return new Coordinates(
+                mc.player.getX() - Math.sin(rad) * distance,
+                mc.player.getY(),
+                mc.player.getZ() + Math.cos(rad) * distance,
+                false
+            );
         }
         return null;
     }
 
     private String resolveName(UUID uuid) {
-        var listEntry = mc.getNetworkHandler().getPlayerListEntry(uuid);
-        if (listEntry != null && listEntry.getDisplayName() != null) return listEntry.getDisplayName().getString();
-        var player = mc.world.getPlayerByUuid(uuid);
-        if (player != null) return player.getName().getString();
+        ClientPlayNetworkHandler network = mc.getNetworkHandler();
+        if (network != null) {
+            var listEntry = network.getPlayerListEntry(uuid);
+            if (listEntry != null) {
+                // profile.name() is the real account name from the tab list.
+                if (listEntry.getProfile() != null && listEntry.getProfile().name() != null) {
+                    return listEntry.getProfile().name();
+                }
+                if (listEntry.getDisplayName() != null) return listEntry.getDisplayName().getString();
+            }
+        }
+        if (mc.world != null) {
+            var player = mc.world.getPlayerByUuid(uuid);
+            if (player != null) return player.getName().getString();
+        }
         return uuid.toString().substring(0, 8);
     }
 
@@ -347,15 +456,16 @@ public class LocatorPlayerCoordinateCalculator extends Module {
                     o.addProperty("x", v.x());
                     o.addProperty("y", v.y());
                     o.addProperty("z", v.z());
+                    o.addProperty("heading", v.heading());
                     o.addProperty("time", v.time());
                     o.addProperty("color", v.color());
+                    o.addProperty("self", v.self());
                     array.add(o);
                 }
             }
 
             JsonObject root = new JsonObject();
             root.add("visits", array);
-
             Files.createDirectories(store.getParentFile().toPath());
             Files.writeString(store.toPath(), root.toString());
             dirty = false;
@@ -380,8 +490,10 @@ public class LocatorPlayerCoordinateCalculator extends Module {
                     o.get("x").getAsDouble(),
                     o.get("y").getAsDouble(),
                     o.get("z").getAsDouble(),
+                    o.has("heading") ? o.get("heading").getAsDouble() : Double.NaN,
                     o.get("time").getAsLong(),
-                    o.get("color").getAsInt()
+                    o.get("color").getAsInt(),
+                    o.has("self") && o.get("self").getAsBoolean()
                 );
                 visits.computeIfAbsent(v.uuid(), k -> new ArrayList<>()).add(v);
             }
