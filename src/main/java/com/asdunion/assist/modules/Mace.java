@@ -268,9 +268,9 @@ public class Mace extends Module {
 
     private final Setting<Double> maxWindUpwardPitch = sgPearl.add(new DoubleSetting.Builder()
         .name("max-upward-pitch")
-        .description("Most upward wind charge angle allowed. -15 allows a slight upward throw to meet the pearl at the top of its arc.")
-        .defaultValue(-15)
-        .min(-45)
+        .description("Most upward wind charge angle allowed. -90 (default) means no cap - steep upward throws are often required to catch the pearl early.")
+        .defaultValue(-90)
+        .min(-90)
         .max(45)
         .sliderRange(-45, 45)
         .build()
@@ -484,22 +484,22 @@ public class Mace extends Module {
             vel = vel.multiply(0.99).add(0, -0.03, 0);
             pos = pos.add(vel);
 
-            // Prefer the top of the arc / early descent: high enough for the
-            // boost, but not so early that the wind charge has to climb.
-            if (vel.y > 0.05) continue;
-
             int m = t - delay;
             if (m <= 0) continue;
 
             double horizontalToAim = Math.hypot(pos.x - aim.x, pos.z - aim.z);
             double need = pos.distanceTo(origin);
-            double travel = 1.5 * 19 * (1 - Math.pow(0.95, m));
+            // AbstractWindChargeEntity.getDrag() is 1.0 and it has no gravity:
+            // constant speed, perfectly straight line.
+            double travel = 1.5 * m;
             // Being BELOW the intended height is much worse than being above:
             // hitting a low pearl drops you short of the target.
             double heightError = pos.y < aim.y ? (aim.y - pos.y) * 6.0 : (pos.y - aim.y) * 1.2;
-            double score = horizontalToAim * 2.0
-                + Math.abs(need - travel) * 3.0
-                + heightError;
+            // Reaching the pearl at all dominates: a charge that cannot meet
+            // it is useless no matter how close the point is to the target.
+            double score = Math.abs(need - travel) * 10.0
+                + horizontalToAim * 0.2
+                + heightError * 0.2;
 
             if (score < bestScore) {
                 bestScore = score;
