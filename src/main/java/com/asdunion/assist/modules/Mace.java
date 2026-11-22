@@ -42,7 +42,9 @@ import net.minecraft.util.hit.EntityHitResult;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 public class Mace extends Module {
@@ -276,7 +278,22 @@ public class Mace extends Module {
         .build()
     );
 
+    private final Setting<Integer> observeTicks = sgPearl.add(new IntSetting.Builder()
+        .name("observe-ticks")
+        .description("Watch the pearl this many ticks before aiming. Fits its real drag/gravity instead of assuming.")
+        .defaultValue(5)
+        .min(0)
+        .max(20)
+        .sliderRange(0, 12)
+        .build()
+    );
+
     private final Set<Integer> seenPearls = new HashSet<>();
+    private EnderPearlEntity observedPearl;
+    private Entity pearlDropTarget;
+    private int observeTicksLeft;
+    private final List<Vec3d> pearlPositions = new ArrayList<>();
+    private final List<Vec3d> pearlVelocities = new ArrayList<>();
     private boolean pearlDropPending;
     private int windThrowTicks;
     private float windYaw;
@@ -310,6 +327,8 @@ public class Mace extends Module {
         resetElytra();
         strafeTicks = 0;
         pearlDropPending = false;
+        observedPearl = null;
+        pearlDropTarget = null;
     }
 
     @Override
@@ -457,7 +476,6 @@ public class Mace extends Module {
 
     /** Called once when one of our own pearls appears in the world. */
     private void onPearlThrown(EnderPearlEntity pearl) {
-        // Use whoever we are looking at the moment the pearl is thrown.
         Entity target = findPearlTarget();
         if (target == null) {
             warning("No target in view when the pearl was thrown.");
@@ -467,40 +485,92 @@ public class Mace extends Module {
             warning("No wind charge in hotbar.");
             return;
         }
-        if (mc.player == null) return;
+
+        pearlDropTarget = target;
+        observedPearl = pearl;
+        pearlPositions.clear();
+        pearlVelocities.clear();
+        pearlPositions.add(pearl.getEntityPos());
+        pearlVelocities.add(pearl.getVelocity());
+        observeTicksLeft = observeTicks.get();
+
+        if (observeTicksLeft <= 0) finishPearlObservation();
+    }
+
+    /** Watch the pearl fly so the aim is based on measured motion, not guessed physics. */
+    private void updatePearlObservation() {
+        if (observedPearl == null) return;
+
+        if (!observedPearl.isAlive()) {
+            observedPearl = null;
+            pearlDropTarget = null;
+            return;
+        }
+
+        pearlPositions.add(observedPearl.getEntityPos());
+        pearlVelocities.add(observedPearl.getVelocity());
+
+        if (--observeTicksLeft > 0) return;
+        finishPearlObservation();
+    }
+
+    private void finishPearlObservation() {
+        observedPearl = null;
+        Entity target = pearlDropTarget;
+        pearlDropTarget = null;
+        if (target == null || mc.player == null) return;
+        if (pearlPositions.size() < 2 || pearlVelocities.size() < 2) return;
+
+        // Fit drag from horizontal speeds, then gravity from vertical speeds.
+        double dragSum = 0;
+        int pairs = 0;
+        for (int i = 1; i < pearlVelocities.size(); i++) {
+            Vec3d prev = pearlVelocities.get(i - 1);
+            Vec3d next = pearlVelocities.get(i);
+            double before = Math.hypot(prev.x, prev.z);
+            if (before > 1.0E-6) {
+                dragSum += Math.hypot(next.x, next.z) / before;
+                pairs++;
+            }
+        }
+        double drag = pairs > 0 ? dragSum / pairs : 0.99;
+        drag = Math.max(0.9, Math.min(1.0, drag));
+
+        double gravitySum = 0;
+        for (int i = 1; i < pearlVelocities.size(); i++) {
+            gravitySum += pearlVelocities.get(i - 1).y * drag - pearlVelocities.get(i).y;
+        }
+        double gravity = gravitySum / (pearlVelocities.size() - 1);
+        gravity = Math.max(0.0, Math.min(0.2, gravity));
 
         Vec3d origin = new Vec3d(mc.player.getX(), mc.player.getEyeY(), mc.player.getZ());
         Vec3d aim = target.getBoundingBox().getCenter().add(0, pearlDropHeight.get(), 0);
-
-        // Simulate the real pearl using its actual velocity (includes movement).
-        Vec3d pos = pearl.getEntityPos();
-        Vec3d vel = pearl.getVelocity();
+        double groundY = target.getEntityPos().y;
+        Vec3d pos = pearlPositions.get(pearlPositions.size() - 1);
+        Vec3d vel = pearlVelocities.get(pearlVelocities.size() - 1);
         int delay = windThrowDelay.get();
 
         double bestScore = Double.POSITIVE_INFINITY;
         Vec3d intercept = null;
 
         for (int t = 1; t <= 100; t++) {
-            vel = vel.multiply(0.99).add(0, -0.03, 0);
+            vel = vel.multiply(drag).add(0, -gravity, 0);
             pos = pos.add(vel);
+            if (pos.y < groundY) break; // the pearl would have landed already
+            if (pos.y < aim.y - 2) break; // too low to boost usefully
 
             int m = t - delay;
             if (m <= 0) continue;
 
             double horizontalToAim = Math.hypot(pos.x - aim.x, pos.z - aim.z);
             double need = pos.distanceTo(origin);
-            // AbstractWindChargeEntity.getDrag() is 1.0 and it has no gravity:
-            // constant speed, perfectly straight line.
+            // Wind charge: straight line, constant speed 1.5.
             double travel = 1.5 * m;
-            // Being BELOW the intended height is much worse than being above:
-            // hitting a low pearl drops you short of the target.
             double heightError = pos.y < aim.y ? (aim.y - pos.y) * 6.0 : (pos.y - aim.y) * 1.2;
-            // Reaching the pearl at all dominates: a charge that cannot meet
-            // it is useless no matter how close the point is to the target.
             double score = Math.abs(need - travel) * 10.0
                 + horizontalToAim * 0.2
                 + heightError * 0.2
-                + t * 0.05; // prefer the earliest catch so the boost acts sooner
+                + t * 0.05;
 
             if (score < bestScore) {
                 bestScore = score;
@@ -516,12 +586,8 @@ public class Mace extends Module {
 
         windYaw = (float) Math.toDegrees(Math.atan2(-toIntercept.x, toIntercept.z));
         windPitch = (float) -Math.toDegrees(Math.asin(Math.max(-1, Math.min(1, toIntercept.y / length))));
-        // Negative pitch aims upward; cap it so the wind charge never sails
-        // over a falling pearl. Positive pitch (downward) is always allowed.
         windPitch = Math.max(windPitch, maxWindUpwardPitch.get().floatValue());
 
-        // The rotation callback fires on the following tick, so subtract one
-        // here or the wind charge actually launches delay+2 ticks late.
         windThrowTicks = Math.max(1, delay - 1);
         pearlDropPending = true;
     }
@@ -654,6 +720,7 @@ public class Mace extends Module {
         if (strafeTicks > 0) strafeTicks--;
 
         detectPearlThrow();
+        updatePearlObservation();
 
         if (pearlDropPending && --windThrowTicks <= 0) {
             pearlDropPending = false;

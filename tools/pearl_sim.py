@@ -127,10 +127,71 @@ def run_case(distance, target_y=0.0, height=4.0, delay=2):
     }
 
 
+
+def observed_solver(origin, states, aim, delay, observe=5, ground_y=None):
+    """Fit drag/gravity from the first `observe` ticks, then solve the intercept.
+
+    This mirrors Mace.finishPearlObservation() and is robust when the real
+    projectile physics differ from the constants in this file.
+    """
+    samples = states[:observe]
+    drag_sum = 0.0
+    pairs = 0
+    for i in range(1, len(samples)):
+        before = samples[i - 1][1]
+        after = samples[i][1]
+        h = math.hypot(before[0], before[2])
+        if h > 1e-6:
+            drag_sum += math.hypot(after[0], after[2]) / h
+            pairs += 1
+    drag = drag_sum / pairs if pairs else PEARL_DRAG
+    drag = max(0.9, min(1.0, drag))
+    gravity = sum(samples[i - 1][1][1] * drag - samples[i][1][1]
+                  for i in range(1, len(samples))) / max(1, len(samples) - 1)
+    gravity = max(0.0, min(0.2, gravity))
+
+    pos = list(samples[-1][0])
+    vel = list(samples[-1][1])
+    best = (float('inf'), None, None)
+    for t in range(1, 101):
+        vel = [vel[0] * drag, vel[1] * drag - gravity, vel[2] * drag]
+        pos = [pos[i] + vel[i] for i in range(3)]
+        if ground_y is not None and pos[1] < ground_y:
+            break
+        if pos[1] < aim[1] - 2:
+            break
+        m = t - delay
+        if m <= 0:
+            continue
+        need = math.dist(origin, pos)
+        travel = WIND_SPEED * m
+        horiz = math.hypot(pos[0] - aim[0], pos[2] - aim[2])
+        height = (aim[1] - pos[1]) * 6.0 if pos[1] < aim[1] else (pos[1] - aim[1]) * 1.2
+        score = abs(need - travel) * 10.0 + horiz * 0.2 + height * 0.2 + t * 0.05
+        if score < best[0]:
+            best = (score, pos, (drag, gravity))
+    return best
+
+
 def main():
     print(f"Wind charge max straight-line range: {WIND_MAX_RANGE:.1f} blocks\n")
     print(f"{'dist':>5} {'pearlT':>7} {'intT':>5} {'intX':>7} {'intY':>7} "
           f"{'need':>7} {'travel':>7} {'miss':>6} {'horizErr':>9} {'heightErr':>10} {'ok':>4}")
+    print("Observed/fitted solver (what the mod now does):")
+    for distance in (5, 10, 15, 20, 25, 30, 40, 50, 60):
+        origin = (0.0, 1.62, 0.0)
+        aim = (distance, 4.0, 0.0)
+        yaw, pitch, _ = solve_pearl_launch(origin, aim)
+        states = pearl_path(origin, pearl_launch(yaw, pitch))
+        _, point, params = observed_solver(origin, states, aim, delay=1, ground_y=0.0)
+        if point:
+            need = math.dist(origin, point)
+            travel = WIND_SPEED * (1)
+            print(f"  dist {distance:>2}: fitted drag={params[0]:.4f} gravity={params[1]:.4f} "
+                  f"intercept=({point[0]:.1f}, {point[1]:.1f}, {point[2]:.1f})")
+            _ = need, travel
+
+    print("\nConstant-constant solver (reference):")
     for distance in (5, 10, 15, 20, 25, 28, 30, 35, 40, 50, 60):
         r = run_case(distance)
         if r is None:
