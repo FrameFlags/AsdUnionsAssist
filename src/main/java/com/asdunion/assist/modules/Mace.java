@@ -516,8 +516,9 @@ public class Mace extends Module {
         Entity target = pearlDropTarget;
         pearlDropTarget = null;
         if (target == null || mc.player == null) return;
-        if (pearlPositions.size() < 2 || pearlVelocities.size() < 2) return;
+        if (pearlPositions.isEmpty() || pearlVelocities.isEmpty()) return;
 
+        // With a single sample (observe-ticks = 0) fall back to vanilla values.
         // Fit drag from horizontal speeds, then gravity from vertical speeds.
         double dragSum = 0;
         int pairs = 0;
@@ -537,7 +538,9 @@ public class Mace extends Module {
         for (int i = 1; i < pearlVelocities.size(); i++) {
             gravitySum += pearlVelocities.get(i - 1).y * drag - pearlVelocities.get(i).y;
         }
-        double gravity = gravitySum / (pearlVelocities.size() - 1);
+        double gravity = pearlVelocities.size() > 1
+            ? gravitySum / (pearlVelocities.size() - 1)
+            : 0.03;
         gravity = Math.max(0.0, Math.min(0.2, gravity));
 
         Vec3d origin = new Vec3d(mc.player.getX(), mc.player.getEyeY(), mc.player.getZ());
