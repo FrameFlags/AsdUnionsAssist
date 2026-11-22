@@ -270,6 +270,16 @@ public class Mace extends Module {
         .build()
     );
 
+    private final Setting<Double> blastOffset = sgPearl.add(new DoubleSetting.Builder()
+        .name("blast-offset")
+        .description("Aim this far below/behind the pearl so the blast pushes it instead of exploding at its center.")
+        .defaultValue(1.5)
+        .min(0)
+        .max(5)
+        .sliderRange(0, 4)
+        .build()
+    );
+
     private final Setting<Integer> windShots = sgPearl.add(new IntSetting.Builder()
         .name("wind-shots")
         .description("How many wind charges to throw with small angle variations. More = more reliable, costs more charges.")
@@ -614,11 +624,12 @@ public class Mace extends Module {
         // First pass: only consider the pearl while it is still above the
         // intended height. Fall back to any point above the target if that
         // finds nothing (flat throws that never reach the height).
+        double offset = blastOffset.get();
         InterceptResult result = solveIntercept(pos, vel, drag, gravity, origin, windOrigin,
-            inherited, aim, Math.max(aim.y, groundY + 0.5), delay);
+            inherited, aim, Math.max(aim.y, groundY + 0.5), delay, offset);
         if (result == null) {
             result = solveIntercept(pos, vel, drag, gravity, origin, windOrigin,
-                inherited, aim, groundY, delay);
+                inherited, aim, groundY, delay, offset);
         }
 
         if (result == null) {
@@ -656,7 +667,7 @@ public class Mace extends Module {
     /** Solve one pass of the intercept search with a minimum height. */
     private static InterceptResult solveIntercept(Vec3d startPos, Vec3d startVel, double drag, double gravity,
                                                    Vec3d origin, Vec3d windOrigin, Vec3d inherited,
-                                                   Vec3d aim, double minY, int delay) {
+                                                   Vec3d aim, double minY, int delay, double offset) {
         Vec3d pos = startPos;
         Vec3d vel = startVel;
         double bestScore = Double.POSITIVE_INFINITY;
@@ -673,7 +684,10 @@ public class Mace extends Module {
             if (m <= 0) continue;
 
             double horizontalToAim = Math.hypot(pos.x - aim.x, pos.z - aim.z);
-            Vec3d targetVec = pos.subtract(windOrigin).subtract(inherited.multiply(m));
+            // Aim BELOW and slightly behind the pearl: a direct hit detonates
+            // at the pearl's center and imparts almost no knockback.
+            Vec3d blastPoint = pos.subtract(0, offset, 0).subtract(vel.normalize().multiply(offset * 0.4));
+            Vec3d targetVec = blastPoint.subtract(windOrigin).subtract(inherited.multiply(m));
             double need = targetVec.length();
             double travel = 1.5 * m;
             double heightError = pos.y < aim.y ? (aim.y - pos.y) * 6.0 : (pos.y - aim.y) * 1.2;
