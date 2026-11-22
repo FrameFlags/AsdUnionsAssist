@@ -665,8 +665,8 @@ public class Mace extends Module {
         WindChargeEntity wind = null;
         for (net.minecraft.entity.Entity e : mc.world.getEntitiesByClass(net.minecraft.entity.Entity.class,
             new Box(mc.player.getBlockPos()).expand(128), entity -> true)) {
-            if (entity.getId() == trackedPearlId && entity instanceof EnderPearlEntity p) pearl = p;
-            if (entity.getId() == trackedWindId && entity instanceof WindChargeEntity w) wind = w;
+            if (e.getId() == trackedPearlId && e instanceof EnderPearlEntity p) pearl = p;
+            if (e.getId() == trackedWindId && e instanceof WindChargeEntity w) wind = w;
         }
 
         if (pearl == null) {
