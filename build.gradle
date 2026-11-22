@@ -36,10 +36,6 @@ dependencies {
 
 	// Meteor Client is bundled by the user, not shaded into this addon.
 	modImplementation "meteordevelopment:meteor-client:${project.meteor_version}"
-
-	// Mixin annotation processor generates the obfuscation refmap.
-	implementation "net.fabricmc:sponge-mixin:0.17.4+mixin.0.8.7"
-	annotationProcessor "net.fabricmc:sponge-mixin:0.17.4+mixin.0.8.7"
 }
 
 processResources {
