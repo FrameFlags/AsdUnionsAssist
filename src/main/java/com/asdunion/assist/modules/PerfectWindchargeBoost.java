@@ -1,17 +1,25 @@
 package com.asdunion.assist.modules;
 
 import com.asdunion.assist.AsdUnionsAssist;
+import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.DoubleSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Module;
-import meteordevelopment.meteorclient.systems.modules.Modules;
-import net.minecraft.client.MinecraftClient;
+import meteordevelopment.orbit.EventHandler;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.projectile.WindChargeEntity;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 
-/** Forces the strongest possible upward velocity whenever your own wind charge bursts. */
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.Set;
+
+/** Forces the strongest upward velocity whenever your own wind charge bursts near you. */
 public class PerfectWindchargeBoost extends Module {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
 
@@ -39,40 +47,55 @@ public class PerfectWindchargeBoost extends Module {
         .build()
     );
 
-    private static double velocityBeforeBurst;
-    private static final MinecraftClient CLIENT = MinecraftClient.getInstance();
+    private record TrackedCharge(Vec3d pos, Entity owner) {}
+
+    private final Map<Integer, TrackedCharge> charges = new HashMap<>();
 
     public PerfectWindchargeBoost() {
         super(AsdUnionsAssist.CATEGORY, "perfect-windcharge-boost",
             "Always applies the best upward boost when you windburst yourself.");
     }
 
-    public static PerfectWindchargeBoost get() {
-        return Modules.get().get(PerfectWindchargeBoost.class);
+    @Override
+    public void onDeactivate() {
+        charges.clear();
     }
 
-    /** Called from the mixin right before the wind charge explosion is created. */
-    public static void onBurstStart() {
-        if (CLIENT.player != null) velocityBeforeBurst = CLIENT.player.getVelocity().y;
-    }
+    @EventHandler
+    private void onTick(TickEvent.Post event) {
+        if (mc.player == null || mc.world == null) return;
 
-    /** Called from the mixin after vanilla knockback has been applied. */
-    public static void onBurstEnd(Vec3d pos, Entity owner) {
-        PerfectWindchargeBoost module = get();
-        if (module == null || !module.isActive() || CLIENT.player == null) return;
-        if (owner != CLIENT.player) return; // only our own wind charges
+        Set<Integer> current = new HashSet<>();
+        Box area = new Box(mc.player.getBlockPos()).expand(8);
 
-        // Only override when the burst actually pushed us upward.
-        if (CLIENT.player.getVelocity().y <= velocityBeforeBurst + 0.01) return;
-
-        double vertical = module.upwardVelocity.get();
-        Vec3d velocity = CLIENT.player.getVelocity();
-        if (module.keepHorizontal.get()) {
-            CLIENT.player.setVelocity(velocity.x, vertical, velocity.z);
-        } else {
-            CLIENT.player.setVelocity(0, vertical, 0);
+        for (WindChargeEntity charge : mc.world.getEntitiesByClass(WindChargeEntity.class, area, e -> true)) {
+            current.add(charge.getId());
+            charges.put(charge.getId(), new TrackedCharge(charge.getPos(), charge.getOwner()));
         }
 
-        if (module.clearFallDamage.get()) CLIENT.player.fallDistance = 0;
+        Iterator<Map.Entry<Integer, TrackedCharge>> iterator = charges.entrySet().iterator();
+        while (iterator.hasNext()) {
+            Map.Entry<Integer, TrackedCharge> entry = iterator.next();
+            iterator.remove();
+
+            // Still alive: it did not burst yet.
+            if (current.contains(entry.getKey())) continue;
+
+            TrackedCharge charge = entry.getValue();
+            if (charge.owner() != mc.player) continue;
+            if (charge.pos().distanceTo(mc.player.getPos()) > 5) continue;
+
+            Vec3d velocity = mc.player.getVelocity();
+            if (velocity.y < 0.1) continue; // the burst did not push us upward
+
+            double vertical = upwardVelocity.get();
+            if (keepHorizontal.get()) {
+                mc.player.setVelocity(velocity.x, vertical, velocity.z);
+            } else {
+                mc.player.setVelocity(0, vertical, 0);
+            }
+
+            if (clearFallDamage.get()) mc.player.fallDistance = 0;
+        }
     }
 }
