@@ -9,12 +9,14 @@ import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.orbit.EventHandler;
+import net.minecraft.client.network.ClientPlayNetworkHandler;
 import net.minecraft.client.world.ClientWaypointHandler;
 import net.minecraft.text.Text;
 import net.minecraft.util.math.ChunkPos;
 import net.minecraft.util.math.Vec3i;
 import net.minecraft.world.waypoint.TrackedWaypoint;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -82,27 +84,31 @@ public class LocatorPlayerCoordinateCalculator extends Module {
         List<Entry> out = new ArrayList<>();
         if (mc.player == null || mc.world == null || mc.getNetworkHandler() == null) return out;
 
-        ClientWaypointHandler handler = mc.world.getWaypointHandler();
+        ClientPlayNetworkHandler network = mc.getNetworkHandler();
+        ClientWaypointHandler handler = network.getWaypointHandler();
+
         handler.forEachWaypoint(mc.player, waypoint -> {
-            Either<String, UUID> source = waypoint.getSource();
+            Either<UUID, String> source = waypoint.getSource();
             Optional<UUID> id = source.left();
             if (id.isEmpty()) return; // non-player locator marker
 
-            UUID uuid = id.get();
-            String name = resolveName(uuid);
-            if (name == null) return; // not a player waypoint
+            String name = resolveName(id.get());
+            if (name == null) return;
 
             double x, y, z;
             boolean exact;
 
-            if (waypoint instanceof TrackedWaypoint.Positional positional) {
-                Vec3i pos = positional.pos;
+            // The concrete Positional/ChunkBased types are private inner
+            // classes, so read their data fields directly from the instance.
+            Object blockPos = readField(waypoint, "pos");
+            Object chunkPos = readField(waypoint, "chunkPos");
+
+            if (blockPos instanceof Vec3i pos) {
                 x = pos.getX();
                 y = pos.getY();
                 z = pos.getZ();
                 exact = true;
-            } else if (waypoint instanceof TrackedWaypoint.ChunkBased chunkBased) {
-                ChunkPos chunk = chunkBased.chunkPos;
+            } else if (chunkPos instanceof ChunkPos chunk) {
                 x = (double) chunk.x * 16;
                 z = (double) chunk.z * 16;
                 y = mc.player.getY();
@@ -120,9 +126,28 @@ public class LocatorPlayerCoordinateCalculator extends Module {
         return out;
     }
 
+    private static Object readField(Object object, String name) {
+        Class<?> type = object.getClass();
+        while (type != null) {
+            try {
+                Field field = type.getDeclaredField(name);
+                field.setAccessible(true);
+                return field.get(object);
+            } catch (NoSuchFieldException ignored) {
+                type = type.getSuperclass();
+            } catch (IllegalAccessException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
     private String resolveName(UUID uuid) {
         var listEntry = mc.getNetworkHandler().getPlayerListEntry(uuid);
-        if (listEntry != null) return listEntry.getProfile().getName();
+        if (listEntry != null) {
+            Text display = listEntry.getDisplayName();
+            if (display != null) return display.getString();
+        }
 
         var player = mc.world.getPlayerByUuid(uuid);
         if (player != null) return player.getName().getString();
