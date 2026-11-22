@@ -30,6 +30,7 @@ import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.SpawnGroup;
 import net.minecraft.entity.effect.StatusEffects;
 import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.entity.projectile.WindChargeEntity;
 import net.minecraft.entity.projectile.thrown.EnderPearlEntity;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
@@ -298,6 +299,9 @@ public class Mace extends Module {
 
     private final Set<Integer> seenPearls = new HashSet<>();
     private EnderPearlEntity observedPearl;
+    private int trackedPearlId = -1;
+    private int trackedWindId = -1;
+    private int trackLogTimer;
     private Entity pearlDropTarget;
     private int observeTicksLeft;
     private final List<Vec3d> pearlPositions = new ArrayList<>();
@@ -499,6 +503,8 @@ public class Mace extends Module {
             return;
         }
 
+        trackedPearlId = pearl.getId();
+        trackedWindId = -1;
         debug("pearl detected: id=%d pos=%s vel=%s target=%s", pearl.getId(),
             pearl.getEntityPos(), pearl.getVelocity(), target.getName().getString());
         pearlDropTarget = target;
@@ -588,7 +594,6 @@ public class Mace extends Module {
             vel = vel.multiply(drag).add(0, -gravity, 0);
             pos = pos.add(vel);
             if (pos.y < groundY) break; // the pearl would have landed already
-            if (pos.y < aim.y - 2) break; // too low to boost usefully
 
             int m = t - delay;
             if (m <= 0) continue;
@@ -651,6 +656,37 @@ public class Mace extends Module {
         seenPearls.addAll(current);
     }
 
+    /** Log the real distance between our pearl and wind charge each few ticks. */
+    private void trackProjectiles() {
+        if (!pearlDebug.get() || mc.world == null) return;
+        if (trackedPearlId < 0) return;
+
+        EnderPearlEntity pearl = null;
+        WindChargeEntity wind = null;
+        for (net.minecraft.entity.Entity e : mc.world.getEntitiesByClass(net.minecraft.entity.Entity.class,
+            new Box(mc.player.getBlockPos()).expand(128), entity -> true)) {
+            if (entity.getId() == trackedPearlId && entity instanceof EnderPearlEntity p) pearl = p;
+            if (entity.getId() == trackedWindId && entity instanceof WindChargeEntity w) wind = w;
+        }
+
+        if (pearl == null) {
+            debug("pearl gone (teleported/hit) wind=%s", wind == null ? "gone" : "still flying");
+            trackedPearlId = -1;
+            return;
+        }
+        if (wind == null) {
+            if (trackedWindId >= 0) debug("wind gone before pearl: pearl pos=%s", pearl.getEntityPos());
+            trackedWindId = -1;
+            return;
+        }
+
+        if (++trackLogTimer % 3 == 0) {
+            debug("separation: %.2f blocks (pearl=%s wind=%s)",
+                pearl.getEntityPos().distanceTo(wind.getEntityPos()),
+                pearl.getEntityPos(), wind.getEntityPos());
+        }
+    }
+
     private void throwHotbarItem(Item item) {
         if (mc.player == null || mc.interactionManager == null) {
             debug("throw abort: no player or interaction manager");
@@ -671,6 +707,13 @@ public class Mace extends Module {
         var result = mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
         debug("throw result: %s", result);
         InvUtils.swap(previous, false);
+
+        // Watch this wind charge so we can see whether it actually meets the pearl.
+        for (WindChargeEntity wind : mc.world.getEntitiesByClass(WindChargeEntity.class,
+            new Box(mc.player.getBlockPos()).expand(16), e -> e.getOwner() == mc.player)) {
+            if (wind.getId() > trackedWindId) trackedWindId = wind.getId();
+        }
+        debug("tracking wind id=%d", trackedWindId);
     }
 
     private boolean isValidTarget(Entity entity) {
@@ -776,6 +819,7 @@ public class Mace extends Module {
 
         detectPearlThrow();
         updatePearlObservation();
+        trackProjectiles();
 
         updateElytraMacing();
 
