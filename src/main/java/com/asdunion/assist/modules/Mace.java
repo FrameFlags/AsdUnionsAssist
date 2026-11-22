@@ -302,6 +302,7 @@ public class Mace extends Module {
     private int trackedPearlId = -1;
     private int trackedWindId = -1;
     private boolean waitingForWind;
+    private int highestWindId = -1;
     private int trackLogTimer;
     private Entity pearlDropTarget;
     private int observeTicksLeft;
@@ -350,6 +351,11 @@ public class Mace extends Module {
         for (EnderPearlEntity pearl : mc.world.getEntitiesByClass(EnderPearlEntity.class, area,
             e -> e.getOwner() == mc.player)) {
             seenPearls.add(pearl.getId());
+        }
+        highestWindId = -1;
+        for (WindChargeEntity wind : mc.world.getEntitiesByClass(WindChargeEntity.class, area,
+            e -> e.getOwner() == mc.player)) {
+            highestWindId = Math.max(highestWindId, wind.getId());
         }
     }
 
@@ -581,6 +587,10 @@ public class Mace extends Module {
         debug("fitted from %d samples: drag=%.5f gravity=%.5f", pearlVelocities.size(), drag, gravity);
 
         Vec3d origin = new Vec3d(mc.player.getX(), mc.player.getEyeY(), mc.player.getZ());
+        Vec3d move = mc.player.getMovement();
+        Vec3d inherited = new Vec3d(move.x, mc.player.isOnGround() ? 0 : move.y, move.z);
+        Vec3d windOrigin = origin.add(inherited);
+        debug("player movement added to wind charge: %s", inherited);
         Vec3d aim = target.getBoundingBox().getCenter().add(0, pearlDropHeight.get(), 0);
         double groundY = target.getEntityPos().y;
         Vec3d pos = pearlPositions.get(pearlPositions.size() - 1);
@@ -590,6 +600,7 @@ public class Mace extends Module {
 
         double bestScore = Double.POSITIVE_INFINITY;
         Vec3d intercept = null;
+        Vec3d bestDirection = null;
         int bestTickForLog = 0;
 
         for (int t = 1; t <= 100; t++) {
@@ -601,8 +612,10 @@ public class Mace extends Module {
             if (m <= 0) continue;
 
             double horizontalToAim = Math.hypot(pos.x - aim.x, pos.z - aim.z);
-            double need = pos.distanceTo(origin);
-            // Wind charge: straight line, constant speed 1.5.
+            // Projectiles inherit the shooter's movement. The wind charge is
+            // constant-speed 1.5 along our aim PLUS that movement vector.
+            Vec3d targetVec = pos.subtract(windOrigin).subtract(inherited.multiply(m));
+            double need = targetVec.length();
             double travel = 1.5 * m;
             double heightError = pos.y < aim.y ? (aim.y - pos.y) * 6.0 : (pos.y - aim.y) * 1.2;
             double score = Math.abs(need - travel) * 10.0
@@ -613,6 +626,7 @@ public class Mace extends Module {
             if (score < bestScore) {
                 bestScore = score;
                 intercept = pos;
+                bestDirection = targetVec;
                 bestTickForLog = t;
             }
         }
@@ -624,7 +638,7 @@ public class Mace extends Module {
         debug("intercept at tick %d: pos=%s need=%.2f travel=%.2f score=%.2f",
             bestTickForLog, intercept, origin.distanceTo(intercept), 1.5 * (bestTickForLog - delay), bestScore);
 
-        Vec3d toIntercept = intercept.subtract(origin);
+        Vec3d toIntercept = bestDirection != null ? bestDirection : intercept.subtract(origin);
         double length = toIntercept.length();
         if (length < 1.0E-6) {
             debug("abort: zero-length aim vector");
@@ -666,7 +680,7 @@ public class Mace extends Module {
         Box area = new Box(mc.player.getBlockPos()).expand(128);
         EnderPearlEntity pearl = null;
         WindChargeEntity wind = null;
-        int newestWindId = -1;
+        int newestWindId = highestWindId;
         for (net.minecraft.entity.Entity e : mc.world.getEntitiesByClass(net.minecraft.entity.Entity.class,
             area, entity -> true)) {
             if (e.getId() == trackedPearlId && e instanceof EnderPearlEntity p) pearl = p;
@@ -676,8 +690,9 @@ public class Mace extends Module {
             if (e.getId() == trackedWindId && e instanceof WindChargeEntity w2) wind = w2;
         }
 
-        if (waitingForWind && newestWindId >= 0) {
+        if (waitingForWind && newestWindId > highestWindId) {
             trackedWindId = newestWindId;
+            highestWindId = newestWindId;
             waitingForWind = false;
             debug("tracking wind id=%d", trackedWindId);
         }
