@@ -28,6 +28,7 @@ import net.minecraft.entity.EntityType;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.SpawnGroup;
 import net.minecraft.entity.effect.StatusEffects;
+import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.entity.projectile.thrown.EnderPearlEntity;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
@@ -239,9 +240,9 @@ public class Mace extends Module {
 
     private final Setting<Keybind> pearlDropKey = sgPearl.add(new KeybindSetting.Builder()
         .name("enderpearl-tp-drop")
-        .description("Lock the target you are looking at. Then throw an enderpearl yourself and the wind charge is aimed automatically.")
+        .description("One-key pearl drop: throws a pearl at the entity you are looking at and auto-aims the wind charge. Manual pearl throws work too.")
         .defaultValue(Keybind.none())
-        .action(this::setPearlTarget)
+        .action(this::triggerPearlDrop)
         .build()
     );
 
@@ -252,7 +253,6 @@ public class Mace extends Module {
         .min(1)
         .max(20)
         .sliderRange(1, 12)
-        .visible(() -> pearlDropKey.get().isSet())
         .build()
     );
 
@@ -263,213 +263,49 @@ public class Mace extends Module {
         .min(1)
         .max(10)
         .sliderRange(1, 10)
-        .visible(() -> pearlDropKey.get().isSet())
         .build()
     );
 
-    private Entity pearlTarget;
-    private final Set<Integer> seenPearls = new HashSet<>();
     private final Setting<Double> maxWindUpwardPitch = sgPearl.add(new DoubleSetting.Builder()
         .name("max-upward-pitch")
-        .description("Most upward wind charge angle allowed. 0 = never aim above level, so it meets the pearl as it falls.")
-        .defaultValue(0)
+        .description("Most upward wind charge angle allowed. -15 allows a slight upward throw to meet the pearl at the top of its arc.")
+        .defaultValue(-15)
         .min(-45)
         .max(45)
         .sliderRange(-45, 45)
         .build()
     );
 
+    private final Set<Integer> seenPearls = new HashSet<>();
     private boolean pearlDropPending;
     private int windThrowTicks;
     private float windYaw;
     private float windPitch;
 
-    private boolean wasOnGround = true;
-    private float peakFall;
-    private int landingGrace;
-    private int prevSlot = -1;
-    private int backTimer;
-    private boolean awaitingBack;
-
-    private ElytraState elytraState = ElytraState.Idle;
-    private Entity elytraTarget;
-    private int elytraTicks;
-    private int elytraCooldown;
-    private boolean elytraAttackConfirmed;
-
-    private float strafeYaw;
-    private int strafeTicks;
-
-    public Mace() {
-        super(AsdUnionsAssist.CATEGORY, "mace",
-            "Attribute-swaps to your best mace on attack and auto-targets missed clicks with a perfect rotation.");
-    }
-
-    @Override
-    public void onDeactivate() {
-        restoreOwnSlot();
-        resetFallTracking();
-        resetElytra();
-        strafeTicks = 0;
-        pearlDropPending = false;
-        pearlTarget = null;
-    }
-
-    @Override
-    public void onActivate() {
-        // Ignore pearls that were already flying when the module was enabled.
-        seenPearls.clear();
-        if (mc.player == null || mc.world == null) return;
-        Box area = new Box(mc.player.getBlockPos()).expand(64);
-        for (EnderPearlEntity pearl : mc.world.getEntitiesByClass(EnderPearlEntity.class, area,
-            e -> e.getOwner() == mc.player)) {
-            seenPearls.add(pearl.getId());
-        }
-    }
-
-    /**
-     * Every left click. If the crosshair is already on a valid entity we let the
-     * normal attack path run (AttackEntityEvent handles the swap). Otherwise we
-     * find a target and queue the attack after the rotation packet has been sent.
-     */
-    @EventHandler(priority = EventPriority.HIGH)
-    private void onDoAttack(DoAttackEvent event) {
-        if (!autoTarget.get()) return;
-        if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
-
-        if (mc.crosshairTarget instanceof EntityHitResult hit && isValidTarget(hit.getEntity())) return;
-
-        Entity target = findTarget();
-        if (target == null) return;
-
-        // Cancel the vanilla attack - we issue our own at the target below.
-        event.cancel();
-
-        double yaw = Rotations.getYaw(target);
-        double pitch = Rotations.getPitch(target, Target.Body);
-        armStrafe((float) yaw);
-
-        // Rotations runs this callback immediately after sending the rotation
-        // packet, so the server already has the angles when we attack.
-        Runnable attack = () -> {
-            if (!isActive() || mc.player == null || mc.interactionManager == null) return;
-            if (!target.isAlive()) return;
-
-            performSwap(target);
-            mc.interactionManager.attackEntity(mc.player, target);
-            mc.player.swingHand(Hand.MAIN_HAND);
-        };
-
-        switch (rotationMode.get()) {
-            case Silent -> Rotations.rotate(yaw, pitch, 100, attack);
-            case Client -> {
-                mc.player.setYaw((float) yaw);
-                mc.player.setPitch((float) pitch);
-                Rotations.rotate(yaw, pitch, 100, attack);
-            }
-            case None -> attack.run();
-        }
-    }
-
-    /** Direct crosshair hits: swap only, the vanilla attack already lands. */
-    @EventHandler
-    private void onAttackEntity(AttackEntityEvent event) {
-        if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
-        Entity target = event.entity;
-        if (!isValidTarget(target)) return;
-        if (elytraState == ElytraState.WaitingOutcome && target == elytraTarget) {
-            elytraAttackConfirmed = true;
-        }
-        performSwap(target);
-    }
-
-    /**
-     * Port of FDPClient's Rotation.applyStrafeToPlayer (bestnub), driven by
-     * RotationUtils.onStrafe with Polar's KillAura Strafe true / Strict false.
-     */
-    @EventHandler(priority = EventPriority.HIGH)
-    private void onPlayerMove(PlayerMoveEvent event) {
-        if (!strafe.get() || strafeTicks <= 0 || mc.player == null || event.movement == null) return;
-
-        float diff = (float) Math.toRadians(mc.player.getYaw() - strafeYaw);
-
-        var input = mc.player.input.playerInput;
-        float forward = (input.forward() ? 1 : 0) - (input.backward() ? 1 : 0);
-        float strafeInput = (input.right() ? 1 : 0) - (input.left() ? 1 : 0);
-
-        float calcForward, calcStrafe;
-        if (!strict.get()) {
-            float f = forward / 0.98f;
-            float s = strafeInput / 0.98f;
-            float modifiedForward = (float) (Math.ceil(Math.abs(f)) * Math.signum(f));
-            float modifiedStrafe = (float) (Math.ceil(Math.abs(s)) * Math.signum(s));
-
-            calcForward = Math.round(modifiedForward * Math.cos(diff) + modifiedStrafe * Math.sin(diff));
-            calcStrafe = Math.round(modifiedStrafe * Math.cos(diff) - modifiedForward * Math.sin(diff));
-
-            float modifier = forward != 0f ? forward : strafeInput;
-            calcForward *= Math.abs(modifier);
-            calcStrafe *= Math.abs(modifier);
-        } else {
-            calcForward = forward;
-            calcStrafe = strafeInput;
-        }
-
-        float d = calcStrafe * calcStrafe + calcForward * calcForward;
-        if (d < 1.0E-4f) return;
-
-        d = 0.98f / Math.max((float) Math.sqrt(d), 1f);
-        calcStrafe *= d;
-        calcForward *= d;
-
-        double yawRad = Math.toRadians(strafeYaw);
-        double sin = Math.sin(yawRad);
-        double cos = Math.cos(yawRad);
-
-        event.movement = new Vec3d(
-            calcStrafe * cos - calcForward * sin,
-            event.movement.y,
-            calcForward * cos + calcStrafe * sin
-        );
-    }
-
-    private void armStrafe(float yaw) {
-        if (!strafe.get() || rotationMode.get() != RotationMode.Silent) return;
-        strafeYaw = yaw;
-        strafeTicks = 1;
-    }
-
-    // ── Enderpearl TP drop ──────────────────────────────────────────────────────
-
-    // ── Enderpearl TP drop ──────────────────────────────────────────────────────
-
-    /** The keybind locks a target; throwing the pearl is left to you. */
-    private void setPearlTarget() {
+    /** One-key version: throw the pearl; the wind charge is handled on detection. */
+    private void triggerPearlDrop() {
         if (mc.player == null || mc.world == null) return;
 
-        if (pearlTarget != null) {
-            pearlTarget = null;
-            info("Enderpearl target cleared.");
-            return;
-        }
-
-        Entity target = mc.crosshairTarget instanceof EntityHitResult hit && isValidTarget(hit.getEntity())
-            ? hit.getEntity()
-            : findTarget();
+        Entity target = findPearlTarget();
         if (target == null) {
-            warning("No target under crosshair to lock.");
+            warning("No target in view for the pearl drop.");
+            return;
+        }
+        if (!InvUtils.findInHotbar(Items.ENDER_PEARL).found()) {
+            warning("No enderpearl in hotbar.");
             return;
         }
 
-        pearlTarget = target;
-        info("Enderpearl target locked: " + target.getName().getString()
-            + " (" + String.format("%.0f, %.0f, %.0f", target.getX(), target.getY(), target.getZ()) + ")");
+        info("Pearl target: " + target.getName().getString());
+        throwHotbarItem(Items.ENDER_PEARL);
     }
 
     /** Called once when one of our own pearls appears in the world. */
     private void onPearlThrown(EnderPearlEntity pearl) {
-        if (pearlTarget == null || !pearlTarget.isAlive()) {
-            warning("No locked target - press the enderpearl key while looking at one.");
+        // Use whoever we are looking at the moment the pearl is thrown.
+        Entity target = findPearlTarget();
+        if (target == null) {
+            warning("No target in view when the pearl was thrown.");
             return;
         }
         if (!InvUtils.findInHotbar(Items.WIND_CHARGE).found()) {
@@ -479,7 +315,7 @@ public class Mace extends Module {
         if (mc.player == null) return;
 
         Vec3d origin = new Vec3d(mc.player.getX(), mc.player.getEyeY(), mc.player.getZ());
-        Vec3d aim = pearlTarget.getBoundingBox().getCenter().add(0, pearlDropHeight.get(), 0);
+        Vec3d aim = target.getBoundingBox().getCenter().add(0, pearlDropHeight.get(), 0);
 
         // Simulate the real pearl using its actual velocity (includes movement).
         Vec3d pos = pearl.getEntityPos();
@@ -493,10 +329,9 @@ public class Mace extends Module {
             vel = vel.multiply(0.99).add(0, -0.03, 0);
             pos = pos.add(vel);
 
-            // Aim only at the descending half of the arc. A wind charge flies
-            // straight, so meeting the pearl while it rises needs a steep
-            // upward throw and sails straight past it.
-            if (vel.y >= 0) continue;
+            // Prefer the top of the arc / early descent: high enough for the
+            // boost, but not so early that the wind charge has to climb.
+            if (vel.y > 0.05) continue;
 
             int m = t - delay;
             if (m <= 0) continue;
@@ -504,9 +339,12 @@ public class Mace extends Module {
             double horizontalToAim = Math.hypot(pos.x - aim.x, pos.z - aim.z);
             double need = pos.distanceTo(origin);
             double travel = 1.5 * 19 * (1 - Math.pow(0.95, m));
+            // Being BELOW the intended height is much worse than being above:
+            // hitting a low pearl drops you short of the target.
+            double heightError = pos.y < aim.y ? (aim.y - pos.y) * 6.0 : (pos.y - aim.y) * 1.2;
             double score = horizontalToAim * 2.0
                 + Math.abs(need - travel) * 3.0
-                + Math.abs(pos.y - aim.y) * 2.5;
+                + heightError;
 
             if (score < bestScore) {
                 bestScore = score;
@@ -568,16 +406,26 @@ public class Mace extends Module {
      * range / visibility, then rank the survivors.
      */
     private Entity findTarget() {
+        return findTarget(targetRange.get(), targetAngle.get(), false);
+    }
+
+    /** Same targeter for the pearl drop: long range, players first. */
+    private Entity findPearlTarget() {
+        Entity crosshair = mc.crosshairTarget instanceof EntityHitResult hit ? hit.getEntity() : null;
+        if (crosshair != null && isValidTarget(crosshair)) return crosshair;
+        return findTarget(256.0, 35.0, true);
+    }
+
+    private Entity findTarget(double range, double angleDegrees, boolean preferPlayers) {
         Vec3d start = mc.player.getCameraPosVec(1.0f);
         Vec3d look = mc.player.getRotationVec(1.0f);
-        double range = targetRange.get();
         Vec3d end = start.add(look.multiply(range));
 
         Box searchBox = mc.player.getBoundingBox()
             .stretch(look.multiply(range))
             .expand(hitboxPadding.get() + 1.0);
 
-        double cosLimit = Math.cos(Math.toRadians(targetAngle.get()));
+        double cosLimit = Math.cos(Math.toRadians(angleDegrees));
         Entity best = null;
         double bestScore = Double.POSITIVE_INFINITY;
 
@@ -605,6 +453,8 @@ public class Mace extends Module {
                     yield 0.4 * fovNorm + 0.3 * distNorm + 0.3 * healthNorm - (rayHit ? 0.5 : 0.0);
                 }
             };
+
+            if (preferPlayers && entity instanceof PlayerEntity) score -= 100.0;
 
             if (score < bestScore) {
                 bestScore = score;
