@@ -70,7 +70,7 @@ public class PerfectWindchargeBoost extends Module {
 
         for (WindChargeEntity charge : mc.world.getEntitiesByClass(WindChargeEntity.class, area, e -> true)) {
             current.add(charge.getId());
-            charges.put(charge.getId(), new TrackedCharge(charge.getPos(), charge.getOwner()));
+            charges.put(charge.getId(), new TrackedCharge(charge.getEntityPos(), charge.getOwner()));
         }
 
         Iterator<Map.Entry<Integer, TrackedCharge>> iterator = charges.entrySet().iterator();
@@ -83,7 +83,7 @@ public class PerfectWindchargeBoost extends Module {
 
             TrackedCharge charge = entry.getValue();
             if (charge.owner() != mc.player) continue;
-            if (charge.pos().distanceTo(mc.player.getPos()) > 5) continue;
+            if (charge.pos().distanceTo(mc.player.getEntityPos()) > 5) continue;
 
             Vec3d velocity = mc.player.getVelocity();
             if (velocity.y < 0.1) continue; // the burst did not push us upward
