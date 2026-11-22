@@ -10,10 +10,12 @@ import meteordevelopment.meteorclient.settings.DoubleSetting;
 import meteordevelopment.meteorclient.settings.EntityTypeListSetting;
 import meteordevelopment.meteorclient.settings.EnumSetting;
 import meteordevelopment.meteorclient.settings.IntSetting;
+import meteordevelopment.meteorclient.settings.KeybindSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.Utils;
+import meteordevelopment.meteorclient.utils.misc.Keybind;
 import meteordevelopment.meteorclient.utils.entity.Target;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.meteorclient.utils.player.PlayerUtils;
@@ -26,6 +28,7 @@ import net.minecraft.entity.EntityType;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.SpawnGroup;
 import net.minecraft.entity.effect.StatusEffects;
+import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.item.MaceItem;
@@ -62,6 +65,7 @@ public class Mace extends Module {
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final SettingGroup sgTargeting = settings.createGroup("Targeting");
+    private final SettingGroup sgPearl = settings.createGroup("Enderpearl TP Drop");
 
     private final Setting<Double> slamThreshold = sgGeneral.add(new DoubleSetting.Builder()
         .name("slam-threshold")
@@ -230,6 +234,43 @@ public class Mace extends Module {
         .build()
     );
 
+    // ── Enderpearl TP drop ──────────────────────────────────────────────────────
+
+    private final Setting<Keybind> pearlDropKey = sgPearl.add(new KeybindSetting.Builder()
+        .name("enderpearl-tp-drop")
+        .description("Throw an enderpearl at the target, then a wind charge into it above their head for an aerial mace drop.")
+        .defaultValue(Keybind.none())
+        .action(this::startPearlDrop)
+        .build()
+    );
+
+    private final Setting<Double> pearlDropHeight = sgPearl.add(new DoubleSetting.Builder()
+        .name("intercept-height")
+        .description("How many blocks above the target the wind charge should hit the pearl.")
+        .defaultValue(4)
+        .min(1)
+        .max(20)
+        .sliderRange(1, 12)
+        .visible(pearlDropKey::isSet)
+        .build()
+    );
+
+    private final Setting<Integer> windThrowDelay = sgPearl.add(new IntSetting.Builder()
+        .name("wind-throw-delay")
+        .description("Ticks to wait after the pearl before throwing the wind charge.")
+        .defaultValue(2)
+        .min(1)
+        .max(10)
+        .sliderRange(1, 10)
+        .visible(pearlDropKey::isSet)
+        .build()
+    );
+
+    private boolean pearlDropPending;
+    private int windThrowTicks;
+    private float windYaw;
+    private float windPitch;
+
     private boolean wasOnGround = true;
     private float peakFall;
     private int landingGrace;
@@ -257,6 +298,7 @@ public class Mace extends Module {
         resetFallTracking();
         resetElytra();
         strafeTicks = 0;
+        pearlDropPending = false;
     }
 
     /**
@@ -371,6 +413,120 @@ public class Mace extends Module {
         strafeTicks = 1;
     }
 
+    // ── Enderpearl TP drop ──────────────────────────────────────────────────────
+
+    /**
+     * Pearl physics: drag 0.99, gravity 0.03/tick, launch speed 1.5.
+     * Closed form per tick n: f = 99(1 - 0.99^n),
+     * horizontal = vh*f, vertical = (vy + 3)*f - 3n.
+     */
+    private void startPearlDrop() {
+        if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
+
+        Entity target = mc.crosshairTarget instanceof EntityHitResult hit && isValidTarget(hit.getEntity())
+            ? hit.getEntity()
+            : findTarget();
+        if (target == null) {
+            warning("No target for enderpearl drop.");
+            return;
+        }
+        if (!InvUtils.findInHotbar(Items.ENDER_PEARL).found()) {
+            warning("No enderpearl in hotbar.");
+            return;
+        }
+        if (!InvUtils.findInHotbar(Items.WIND_CHARGE).found()) {
+            warning("No wind charge in hotbar.");
+            return;
+        }
+
+        Vec3d origin = new Vec3d(mc.player.getX(), mc.player.getEyeY() - 0.1, mc.player.getZ());
+        Vec3d aim = target.getBoundingBox().getCenter().add(0, pearlDropHeight.get(), 0);
+
+        double dx = aim.x - origin.x, dz = aim.z - origin.z;
+        double horizontal = Math.sqrt(dx * dx + dz * dz);
+        double rise = aim.y - origin.y;
+        double yaw = Math.toDegrees(Math.atan2(-dx, dz));
+
+        double bestError = Double.POSITIVE_INFINITY;
+        double pearlVh = 0, pearlVy = 0;
+        int pearlTicks = 0;
+        for (int ticks = 1; ticks <= 100; ticks++) {
+            double f = 99 * (1 - Math.pow(0.99, ticks));
+            double vh = horizontal / f;
+            double vy = (rise + 3 * ticks) / f - 3;
+            double error = Math.abs(vh * vh + vy * vy - 2.25);
+            if (error < bestError) {
+                bestError = error;
+                pearlVh = vh;
+                pearlVy = vy;
+                pearlTicks = ticks;
+            }
+        }
+        if (bestError > 0.5 || pearlTicks == 0) {
+            warning("Target is out of enderpearl range.");
+            return;
+        }
+
+        double pearlPitch = -Math.toDegrees(Math.asin(Math.max(-1, Math.min(1, pearlVy / 1.5))));
+        armStrafe((float) yaw);
+
+        // Wind charge: straight line, drag 0.95/speed 1.5, max travel ~28.5 blocks.
+        int delay = windThrowDelay.get();
+        double bestGap = Double.POSITIVE_INFINITY;
+        Vec3d intercept = null;
+        for (int t = 1; t <= pearlTicks + 20; t++) {
+            int m = t - delay;
+            if (m <= 0) continue;
+
+            Vec3d pearlAt = pearlPosition(origin, dx, dz, horizontal, pearlVh, pearlVy, t);
+            double need = pearlAt.distanceTo(origin);
+            double travel = 1.5 * 19 * (1 - Math.pow(0.95, m));
+            double gap = Math.abs(need - travel);
+            if (gap < bestGap) {
+                bestGap = gap;
+                intercept = pearlAt;
+            }
+        }
+        if (intercept == null || bestGap > 1.5) {
+            warning("No wind charge intercept on this trajectory - move closer.");
+            return;
+        }
+
+        Vec3d toIntercept = intercept.subtract(origin);
+        double length = toIntercept.length();
+        if (length < 1.0E-6) return;
+
+        windYaw = (float) Math.toDegrees(Math.atan2(-toIntercept.x, toIntercept.z));
+        windPitch = (float) -Math.toDegrees(Math.asin(Math.max(-1, Math.min(1, toIntercept.y / length))));
+
+        windThrowTicks = delay + 1; // +1: Rotations fires its callback next tick
+        pearlDropPending = true;
+
+        Rotations.rotate(yaw, pearlPitch, 0, () -> throwHotbarItem(Items.ENDER_PEARL));
+    }
+
+    private static Vec3d pearlPosition(Vec3d origin, double dx, double dz, double horizontal,
+                                       double vh, double vy, int ticks) {
+        double f = 99 * (1 - Math.pow(0.99, ticks));
+        double scale = horizontal < 1.0E-6 ? 0 : vh * f / horizontal;
+        return new Vec3d(
+            origin.x + dx * scale,
+            origin.y + (vy + 3) * f - 3 * ticks,
+            origin.z + dz * scale
+        );
+    }
+
+    private void throwHotbarItem(Item item) {
+        if (mc.player == null || mc.interactionManager == null) return;
+        var found = InvUtils.findInHotbar(item);
+        if (!found.found()) return;
+
+        int previous = mc.player.getInventory().selectedSlot;
+        if (!InvUtils.swap(found.slot(), false)) return;
+        mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
+        InvUtils.swap(previous, false);
+    }
+
     private boolean isValidTarget(Entity entity) {
         return entity != null && entity != mc.player && entity != mc.getCameraEntity()
             && entity.isAlive() && !entity.isSpectator()
@@ -459,6 +615,12 @@ public class Mace extends Module {
         }
 
         if (strafeTicks > 0) strafeTicks--;
+
+        if (pearlDropPending && --windThrowTicks <= 0) {
+            pearlDropPending = false;
+            armStrafe(windYaw);
+            Rotations.rotate(windYaw, windPitch, 0, () -> throwHotbarItem(Items.WIND_CHARGE));
+        }
 
         updateElytraMacing();
 
