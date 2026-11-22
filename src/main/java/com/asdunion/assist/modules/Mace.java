@@ -251,7 +251,7 @@ public class Mace extends Module {
         .min(1)
         .max(20)
         .sliderRange(1, 12)
-        .visible(pearlDropKey::isSet)
+        .visible(() -> pearlDropKey.get().isSet())
         .build()
     );
 
@@ -262,7 +262,7 @@ public class Mace extends Module {
         .min(1)
         .max(10)
         .sliderRange(1, 10)
-        .visible(pearlDropKey::isSet)
+        .visible(() -> pearlDropKey.get().isSet())
         .build()
     );
 
@@ -521,7 +521,7 @@ public class Mace extends Module {
         var found = InvUtils.findInHotbar(item);
         if (!found.found()) return;
 
-        int previous = mc.player.getInventory().selectedSlot;
+        int previous = mc.player.getInventory().getSelectedSlot();
         if (!InvUtils.swap(found.slot(), false)) return;
         mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
         InvUtils.swap(previous, false);
