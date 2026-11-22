@@ -330,6 +330,113 @@ public class Mace extends Module {
         strafeTicks = 1;
     }
 
+    /**
+     * Every left click. If the crosshair is already on a valid entity we let the
+     * normal attack path run (AttackEntityEvent handles the swap). Otherwise we
+     * find a target and queue the attack after the rotation packet has been sent.
+     */
+    @EventHandler(priority = EventPriority.HIGH)
+    private void onDoAttack(DoAttackEvent event) {
+        if (!autoTarget.get()) return;
+        if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
+
+        if (mc.crosshairTarget instanceof EntityHitResult hit && isValidTarget(hit.getEntity())) return;
+
+        Entity target = findTarget();
+        if (target == null) return;
+
+        // Cancel the vanilla attack - we issue our own at the target below.
+        event.cancel();
+
+        double yaw = Rotations.getYaw(target);
+        double pitch = Rotations.getPitch(target, Target.Body);
+        armStrafe((float) yaw);
+
+        // Rotations runs this callback immediately after sending the rotation
+        // packet, so the server already has the angles when we attack.
+        Runnable attack = () -> {
+            if (!isActive() || mc.player == null || mc.interactionManager == null) return;
+            if (!target.isAlive()) return;
+
+            performSwap(target);
+            mc.interactionManager.attackEntity(mc.player, target);
+            mc.player.swingHand(Hand.MAIN_HAND);
+        };
+
+        switch (rotationMode.get()) {
+            case Silent -> Rotations.rotate(yaw, pitch, 100, attack);
+            case Client -> {
+                mc.player.setYaw((float) yaw);
+                mc.player.setPitch((float) pitch);
+                Rotations.rotate(yaw, pitch, 100, attack);
+            }
+            case None -> attack.run();
+        }
+    }
+
+    /** Direct crosshair hits: swap only, the vanilla attack already lands. */
+    @EventHandler
+    private void onAttackEntity(AttackEntityEvent event) {
+        if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
+        Entity target = event.entity;
+        if (!isValidTarget(target)) return;
+        if (elytraState == ElytraState.WaitingOutcome && target == elytraTarget) {
+            elytraAttackConfirmed = true;
+        }
+        performSwap(target);
+    }
+
+    /**
+     * Port of FDPClient's Rotation.applyStrafeToPlayer (bestnub), driven by
+     * RotationUtils.onStrafe with Polar's KillAura Strafe true / Strict false.
+     */
+    @EventHandler(priority = EventPriority.HIGH)
+    private void onPlayerMove(PlayerMoveEvent event) {
+        if (!strafe.get() || strafeTicks <= 0 || mc.player == null || event.movement == null) return;
+
+        float diff = (float) Math.toRadians(mc.player.getYaw() - strafeYaw);
+
+        var input = mc.player.input.playerInput;
+        float forward = (input.forward() ? 1 : 0) - (input.backward() ? 1 : 0);
+        float strafeInput = (input.right() ? 1 : 0) - (input.left() ? 1 : 0);
+
+        float calcForward, calcStrafe;
+        if (!strict.get()) {
+            float f = forward / 0.98f;
+            float s = strafeInput / 0.98f;
+            float modifiedForward = (float) (Math.ceil(Math.abs(f)) * Math.signum(f));
+            float modifiedStrafe = (float) (Math.ceil(Math.abs(s)) * Math.signum(s));
+
+            calcForward = Math.round(modifiedForward * Math.cos(diff) + modifiedStrafe * Math.sin(diff));
+            calcStrafe = Math.round(modifiedStrafe * Math.cos(diff) - modifiedForward * Math.sin(diff));
+
+            float modifier = forward != 0f ? forward : strafeInput;
+            calcForward *= Math.abs(modifier);
+            calcStrafe *= Math.abs(modifier);
+        } else {
+            calcForward = forward;
+            calcStrafe = strafeInput;
+        }
+
+        float d = calcStrafe * calcStrafe + calcForward * calcForward;
+        if (d < 1.0E-4f) return;
+
+        d = 0.98f / Math.max((float) Math.sqrt(d), 1f);
+        calcStrafe *= d;
+        calcForward *= d;
+
+        double yawRad = Math.toRadians(strafeYaw);
+        double sin = Math.sin(yawRad);
+        double cos = Math.cos(yawRad);
+
+        event.movement = new Vec3d(
+            calcStrafe * cos - calcForward * sin,
+            event.movement.y,
+            calcForward * cos + calcStrafe * sin
+        );
+    }
+
+
     /** One-key version: throw the pearl; the wind charge is handled on detection. */
     private void triggerPearlDrop() {
         if (mc.player == null || mc.world == null) return;
