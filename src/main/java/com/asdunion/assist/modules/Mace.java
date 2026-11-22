@@ -624,13 +624,8 @@ public class Mace extends Module {
         double groundY = target.getEntityPos().y;
         Vec3d pos = pearlPositions.get(pearlPositions.size() - 1);
         Vec3d vel = pearlVelocities.get(pearlVelocities.size() - 1);
-        // The rotation callback fires next tick; the aim assumes that timing.
-        int delay = 1 + Math.max(0, windThrowDelay.get());
-
         // Target-first: find when the pearl passes over the point above the
         // target, then time the wind charge to arrive there at that tick.
-        Vec3d pos = pearlPositions.get(pearlPositions.size() - 1);
-        Vec3d vel = pearlVelocities.get(pearlVelocities.size() - 1);
         double bestProximity = Double.POSITIVE_INFINITY;
         int arrivalTick = -1;
         Vec3d arrivalPos = null;
