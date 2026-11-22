@@ -1,0 +1,11 @@
+{
+  "required": true,
+  "package": "com.asdunion.assist.mixins",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "WindChargeEntityMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

@@ -4,6 +4,7 @@ import com.asdunion.assist.modules.AutoLegitTotem;
 import com.asdunion.assist.modules.FastXp;
 import com.asdunion.assist.modules.LocatorPlayerCoordinateCalculator;
 import com.asdunion.assist.modules.Mace;
+import com.asdunion.assist.modules.PerfectWindchargeBoost;
 import com.asdunion.assist.modules.Sprint;
 import com.asdunion.assist.commands.LocateCommand;
 import meteordevelopment.meteorclient.addons.MeteorAddon;
@@ -21,6 +22,7 @@ public class AsdUnionsAssist extends MeteorAddon {
         Modules.get().add(new AutoLegitTotem());
         Modules.get().add(new FastXp());
         Modules.get().add(new LocatorPlayerCoordinateCalculator());
+        Modules.get().add(new PerfectWindchargeBoost());
         Commands.add(new LocateCommand());
     }
 
