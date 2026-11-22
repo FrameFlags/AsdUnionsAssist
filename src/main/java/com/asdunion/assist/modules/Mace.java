@@ -258,8 +258,8 @@ public class Mace extends Module {
 
     private final Setting<Integer> windThrowDelay = sgPearl.add(new IntSetting.Builder()
         .name("wind-throw-delay")
-        .description("Ticks to wait after the pearl before throwing the wind charge.")
-        .defaultValue(2)
+        .description("Ticks after the pearl before throwing the wind charge. Lower it if the pearl gets away from you.")
+        .defaultValue(1)
         .min(1)
         .max(10)
         .sliderRange(1, 10)
@@ -499,7 +499,8 @@ public class Mace extends Module {
             // it is useless no matter how close the point is to the target.
             double score = Math.abs(need - travel) * 10.0
                 + horizontalToAim * 0.2
-                + heightError * 0.2;
+                + heightError * 0.2
+                + t * 0.05; // prefer the earliest catch so the boost acts sooner
 
             if (score < bestScore) {
                 bestScore = score;
@@ -519,7 +520,9 @@ public class Mace extends Module {
         // over a falling pearl. Positive pitch (downward) is always allowed.
         windPitch = Math.max(windPitch, maxWindUpwardPitch.get().floatValue());
 
-        windThrowTicks = delay + 1; // +1: the rotation callback runs next tick
+        // The rotation callback fires on the following tick, so subtract one
+        // here or the wind charge actually launches delay+2 ticks late.
+        windThrowTicks = Math.max(1, delay - 1);
         pearlDropPending = true;
     }
 

@@ -78,7 +78,7 @@ def current_solver(origin, pearl_states, aim, delay):
         travel = WIND_SPEED * m
         height_error = ((aim[1] - pos[1]) * 6.0 if pos[1] < aim[1]
                         else (pos[1] - aim[1]) * 1.2)
-        score = abs(need - travel) * 10.0 + horizontal_to_aim * 0.2 + height_error * 0.2
+        score = abs(need - travel) * 10.0 + horizontal_to_aim * 0.2 + height_error * 0.2 + t * 0.05
         if score < best_score:
             best_score, best_t, intercept = score, t, pos
     return best_t, intercept, best_score
