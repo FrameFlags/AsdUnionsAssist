@@ -28,6 +28,7 @@ import net.minecraft.entity.EntityType;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.SpawnGroup;
 import net.minecraft.entity.effect.StatusEffects;
+import net.minecraft.entity.projectile.thrown.EnderPearlEntity;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
@@ -238,9 +239,9 @@ public class Mace extends Module {
 
     private final Setting<Keybind> pearlDropKey = sgPearl.add(new KeybindSetting.Builder()
         .name("enderpearl-tp-drop")
-        .description("Throw an enderpearl at the target, then a wind charge into it above their head for an aerial mace drop.")
+        .description("Lock the target you are looking at. Then throw an enderpearl yourself and the wind charge is aimed automatically.")
         .defaultValue(Keybind.none())
-        .action(this::startPearlDrop)
+        .action(this::setPearlTarget)
         .build()
     );
 
@@ -266,6 +267,8 @@ public class Mace extends Module {
         .build()
     );
 
+    private Entity pearlTarget;
+    private final Set<Integer> seenPearls = new HashSet<>();
     private boolean pearlDropPending;
     private int windThrowTicks;
     private float windYaw;
@@ -299,6 +302,19 @@ public class Mace extends Module {
         resetElytra();
         strafeTicks = 0;
         pearlDropPending = false;
+        pearlTarget = null;
+    }
+
+    @Override
+    public void onActivate() {
+        // Ignore pearls that were already flying when the module was enabled.
+        seenPearls.clear();
+        if (mc.player == null || mc.world == null) return;
+        Box area = new Box(mc.player.getBlockPos()).expand(64);
+        for (EnderPearlEntity pearl : mc.world.getEntitiesByClass(EnderPearlEntity.class, area,
+            e -> e.getOwner() == mc.player)) {
+            seenPearls.add(pearl.getId());
+        }
     }
 
     /**
@@ -415,82 +431,75 @@ public class Mace extends Module {
 
     // ── Enderpearl TP drop ──────────────────────────────────────────────────────
 
-    /**
-     * Pearl physics: drag 0.99, gravity 0.03/tick, launch speed 1.5.
-     * Closed form per tick n: f = 99(1 - 0.99^n),
-     * horizontal = vh*f, vertical = (vy + 3)*f - 3n.
-     */
-    private void startPearlDrop() {
-        if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
+    // ── Enderpearl TP drop ──────────────────────────────────────────────────────
+
+    /** The keybind locks a target; throwing the pearl is left to you. */
+    private void setPearlTarget() {
+        if (mc.player == null || mc.world == null) return;
+
+        if (pearlTarget != null) {
+            pearlTarget = null;
+            info("Enderpearl target cleared.");
+            return;
+        }
 
         Entity target = mc.crosshairTarget instanceof EntityHitResult hit && isValidTarget(hit.getEntity())
             ? hit.getEntity()
             : findTarget();
         if (target == null) {
-            warning("No target for enderpearl drop.");
+            warning("No target under crosshair to lock.");
             return;
         }
-        if (!InvUtils.findInHotbar(Items.ENDER_PEARL).found()) {
-            warning("No enderpearl in hotbar.");
+
+        pearlTarget = target;
+        info("Enderpearl target locked: " + target.getName().getString()
+            + " (" + String.format("%.0f, %.0f, %.0f", target.getX(), target.getY(), target.getZ()) + ")");
+    }
+
+    /** Called once when one of our own pearls appears in the world. */
+    private void onPearlThrown(EnderPearlEntity pearl) {
+        if (pearlTarget == null || !pearlTarget.isAlive()) {
+            warning("No locked target - press the enderpearl key while looking at one.");
             return;
         }
         if (!InvUtils.findInHotbar(Items.WIND_CHARGE).found()) {
             warning("No wind charge in hotbar.");
             return;
         }
+        if (mc.player == null) return;
 
-        Vec3d origin = new Vec3d(mc.player.getX(), mc.player.getEyeY() - 0.1, mc.player.getZ());
-        Vec3d aim = target.getBoundingBox().getCenter().add(0, pearlDropHeight.get(), 0);
+        Vec3d origin = new Vec3d(mc.player.getX(), mc.player.getEyeY(), mc.player.getZ());
+        Vec3d aim = pearlTarget.getBoundingBox().getCenter().add(0, pearlDropHeight.get(), 0);
 
-        double dx = aim.x - origin.x, dz = aim.z - origin.z;
-        double horizontal = Math.sqrt(dx * dx + dz * dz);
-        double rise = aim.y - origin.y;
-        double yaw = Math.toDegrees(Math.atan2(-dx, dz));
-
-        double bestError = Double.POSITIVE_INFINITY;
-        double pearlVh = 0, pearlVy = 0;
-        int pearlTicks = 0;
-        for (int ticks = 1; ticks <= 100; ticks++) {
-            double f = 99 * (1 - Math.pow(0.99, ticks));
-            double vh = horizontal / f;
-            double vy = (rise + 3 * ticks) / f - 3;
-            double error = Math.abs(vh * vh + vy * vy - 2.25);
-            if (error < bestError) {
-                bestError = error;
-                pearlVh = vh;
-                pearlVy = vy;
-                pearlTicks = ticks;
-            }
-        }
-        if (bestError > 0.5 || pearlTicks == 0) {
-            warning("Target is out of enderpearl range.");
-            return;
-        }
-
-        double pearlPitch = -Math.toDegrees(Math.asin(Math.max(-1, Math.min(1, pearlVy / 1.5))));
-        armStrafe((float) yaw);
-
-        // Wind charge: straight line, drag 0.95/speed 1.5, max travel ~28.5 blocks.
+        // Simulate the real pearl using its actual velocity (includes movement).
+        Vec3d pos = pearl.getEntityPos();
+        Vec3d vel = pearl.getVelocity();
         int delay = windThrowDelay.get();
-        double bestGap = Double.POSITIVE_INFINITY;
+
+        double bestScore = Double.POSITIVE_INFINITY;
         Vec3d intercept = null;
-        for (int t = 1; t <= pearlTicks + 20; t++) {
+
+        for (int t = 1; t <= 100; t++) {
+            vel = vel.multiply(0.99).add(0, -0.03, 0);
+            pos = pos.add(vel);
+
             int m = t - delay;
             if (m <= 0) continue;
 
-            Vec3d pearlAt = pearlPosition(origin, dx, dz, horizontal, pearlVh, pearlVy, t);
-            double need = pearlAt.distanceTo(origin);
+            double horizontalToAim = Math.hypot(pos.x - aim.x, pos.z - aim.z);
+            double need = pos.distanceTo(origin);
             double travel = 1.5 * 19 * (1 - Math.pow(0.95, m));
-            double gap = Math.abs(need - travel);
-            if (gap < bestGap) {
-                bestGap = gap;
-                intercept = pearlAt;
+            double score = horizontalToAim * 2.0
+                + Math.abs(need - travel) * 3.0
+                + Math.max(0, aim.y - pos.y) * 1.5;
+
+            if (score < bestScore) {
+                bestScore = score;
+                intercept = pos;
             }
         }
-        if (intercept == null || bestGap > 1.5) {
-            warning("No wind charge intercept on this trajectory - move closer.");
-            return;
-        }
+
+        if (intercept == null) return;
 
         Vec3d toIntercept = intercept.subtract(origin);
         double length = toIntercept.length();
@@ -499,21 +508,23 @@ public class Mace extends Module {
         windYaw = (float) Math.toDegrees(Math.atan2(-toIntercept.x, toIntercept.z));
         windPitch = (float) -Math.toDegrees(Math.asin(Math.max(-1, Math.min(1, toIntercept.y / length))));
 
-        windThrowTicks = delay + 1; // +1: Rotations fires its callback next tick
+        windThrowTicks = delay + 1; // +1: the rotation callback runs next tick
         pearlDropPending = true;
-
-        Rotations.rotate(yaw, pearlPitch, 0, () -> throwHotbarItem(Items.ENDER_PEARL));
     }
 
-    private static Vec3d pearlPosition(Vec3d origin, double dx, double dz, double horizontal,
-                                       double vh, double vy, int ticks) {
-        double f = 99 * (1 - Math.pow(0.99, ticks));
-        double scale = horizontal < 1.0E-6 ? 0 : vh * f / horizontal;
-        return new Vec3d(
-            origin.x + dx * scale,
-            origin.y + (vy + 3) * f - 3 * ticks,
-            origin.z + dz * scale
-        );
+    /** Watches for a pearl we throw ourselves; no mixin needed. */
+    private void detectPearlThrow() {
+        if (mc.player == null || mc.world == null) return;
+
+        Box area = new Box(mc.player.getBlockPos()).expand(64);
+        Set<Integer> current = new HashSet<>();
+        for (EnderPearlEntity pearl : mc.world.getEntitiesByClass(EnderPearlEntity.class, area,
+            e -> e.getOwner() == mc.player)) {
+            current.add(pearl.getId());
+            if (!seenPearls.contains(pearl.getId())) onPearlThrown(pearl);
+        }
+        seenPearls.clear();
+        seenPearls.addAll(current);
     }
 
     private void throwHotbarItem(Item item) {
@@ -615,6 +626,8 @@ public class Mace extends Module {
         }
 
         if (strafeTicks > 0) strafeTicks--;
+
+        detectPearlThrow();
 
         if (pearlDropPending && --windThrowTicks <= 0) {
             pearlDropPending = false;
