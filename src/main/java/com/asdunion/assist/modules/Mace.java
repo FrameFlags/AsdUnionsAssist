@@ -777,7 +777,7 @@ public class Mace extends Module {
         mc.player.setYaw(yaw);
         mc.player.setPitch(pitch);
         mc.player.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(
-            yaw, pitch, mc.player.isOnGround()));
+            yaw, pitch, mc.player.isOnGround(), mc.player.horizontalCollision));
         throwHotbarItem(Items.WIND_CHARGE);
     }
 
