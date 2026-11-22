@@ -282,6 +282,54 @@ public class Mace extends Module {
     private float windYaw;
     private float windPitch;
 
+    private boolean wasOnGround = true;
+    private float peakFall;
+    private int landingGrace;
+    private int prevSlot = -1;
+    private int backTimer;
+    private boolean awaitingBack;
+
+    private ElytraState elytraState = ElytraState.Idle;
+    private Entity elytraTarget;
+    private int elytraTicks;
+    private int elytraCooldown;
+    private boolean elytraAttackConfirmed;
+
+    private float strafeYaw;
+    private int strafeTicks;
+
+    public Mace() {
+        super(AsdUnionsAssist.CATEGORY, "mace",
+            "Attribute-swaps to your best mace on attack and auto-targets missed clicks with a perfect rotation.");
+    }
+
+    @Override
+    public void onDeactivate() {
+        restoreOwnSlot();
+        resetFallTracking();
+        resetElytra();
+        strafeTicks = 0;
+        pearlDropPending = false;
+    }
+
+    @Override
+    public void onActivate() {
+        // Ignore pearls that were already flying when the module was enabled.
+        seenPearls.clear();
+        if (mc.player == null || mc.world == null) return;
+        Box area = new Box(mc.player.getBlockPos()).expand(64);
+        for (EnderPearlEntity pearl : mc.world.getEntitiesByClass(EnderPearlEntity.class, area,
+            e -> e.getOwner() == mc.player)) {
+            seenPearls.add(pearl.getId());
+        }
+    }
+
+    private void armStrafe(float yaw) {
+        if (!strafe.get() || rotationMode.get() != RotationMode.Silent) return;
+        strafeYaw = yaw;
+        strafeTicks = 1;
+    }
+
     /** One-key version: throw the pearl; the wind charge is handled on detection. */
     private void triggerPearlDrop() {
         if (mc.player == null || mc.world == null) return;
