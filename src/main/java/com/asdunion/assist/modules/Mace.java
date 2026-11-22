@@ -283,7 +283,7 @@ public class Mace extends Module {
     private final Setting<Integer> windShots = sgPearl.add(new IntSetting.Builder()
         .name("wind-shots")
         .description("How many wind charges to throw with small angle variations. More = more reliable, costs more charges.")
-        .defaultValue(2)
+        .defaultValue(1)
         .min(1)
         .max(4)
         .sliderRange(1, 4)
@@ -585,27 +585,33 @@ public class Mace extends Module {
 
         // With a single sample (observe-ticks = 0) fall back to vanilla values.
         // Fit drag from horizontal speeds, then gravity from vertical speeds.
+        // Horizontal POSITION deltas give the exact drag. Velocity fields on
+        // the client are interpolated, so fitting from them skews the result.
         double dragSum = 0;
         int pairs = 0;
-        for (int i = 1; i < pearlVelocities.size(); i++) {
-            Vec3d prev = pearlVelocities.get(i - 1);
-            Vec3d next = pearlVelocities.get(i);
-            double before = Math.hypot(prev.x, prev.z);
+        for (int i = 2; i < pearlPositions.size(); i++) {
+            Vec3d a = pearlPositions.get(i - 2);
+            Vec3d b = pearlPositions.get(i - 1);
+            Vec3d c = pearlPositions.get(i);
+            double before = Math.hypot(b.x - a.x, b.z - a.z);
+            double after = Math.hypot(c.x - b.x, c.z - b.z);
             if (before > 1.0E-6) {
-                dragSum += Math.hypot(next.x, next.z) / before;
+                dragSum += after / before;
                 pairs++;
             }
         }
         double drag = pairs > 0 ? dragSum / pairs : 0.99;
+        if (Math.abs(drag - 0.99) < 0.01) drag = 0.99;
         drag = Math.max(0.9, Math.min(1.0, drag));
 
         double gravitySum = 0;
+        int gravityPairs = 0;
         for (int i = 1; i < pearlVelocities.size(); i++) {
             gravitySum += pearlVelocities.get(i - 1).y * drag - pearlVelocities.get(i).y;
+            gravityPairs++;
         }
-        double gravity = pearlVelocities.size() > 1
-            ? gravitySum / (pearlVelocities.size() - 1)
-            : 0.03;
+        double gravity = gravityPairs > 0 ? gravitySum / gravityPairs : 0.03;
+        if (Math.abs(gravity - 0.03) < 0.005) gravity = 0.03;
         gravity = Math.max(0.0, Math.min(0.2, gravity));
         debug("fitted from %d samples: drag=%.5f gravity=%.5f", pearlVelocities.size(), drag, gravity);
 
