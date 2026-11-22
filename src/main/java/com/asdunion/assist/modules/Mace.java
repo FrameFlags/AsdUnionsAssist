@@ -260,11 +260,11 @@ public class Mace extends Module {
 
     private final Setting<Integer> windThrowDelay = sgPearl.add(new IntSetting.Builder()
         .name("wind-throw-delay")
-        .description("Ticks after the pearl before throwing the wind charge. Lower it if the pearl gets away from you.")
-        .defaultValue(1)
-        .min(1)
+        .description("Extra ticks to wait after solving. 0 = throw on the very next tick, which is what the aim assumes.")
+        .defaultValue(0)
+        .min(0)
         .max(10)
-        .sliderRange(1, 10)
+        .sliderRange(0, 10)
         .build()
     );
 
@@ -280,8 +280,8 @@ public class Mace extends Module {
 
     private final Setting<Integer> observeTicks = sgPearl.add(new IntSetting.Builder()
         .name("observe-ticks")
-        .description("Watch the pearl this many ticks before aiming. Fits its real drag/gravity instead of assuming.")
-        .defaultValue(5)
+        .description("Watch the pearl this many ticks before aiming. 0 = aim immediately from its spawn velocity.")
+        .defaultValue(0)
         .min(0)
         .max(20)
         .sliderRange(0, 12)
@@ -294,8 +294,6 @@ public class Mace extends Module {
     private int observeTicksLeft;
     private final List<Vec3d> pearlPositions = new ArrayList<>();
     private final List<Vec3d> pearlVelocities = new ArrayList<>();
-    private boolean pearlDropPending;
-    private int windThrowTicks;
     private float windYaw;
     private float windPitch;
 
@@ -326,7 +324,6 @@ public class Mace extends Module {
         resetFallTracking();
         resetElytra();
         strafeTicks = 0;
-        pearlDropPending = false;
         observedPearl = null;
         pearlDropTarget = null;
     }
@@ -548,7 +545,8 @@ public class Mace extends Module {
         double groundY = target.getEntityPos().y;
         Vec3d pos = pearlPositions.get(pearlPositions.size() - 1);
         Vec3d vel = pearlVelocities.get(pearlVelocities.size() - 1);
-        int delay = windThrowDelay.get();
+        // The rotation callback fires next tick; the aim assumes that timing.
+        int delay = 1 + Math.max(0, windThrowDelay.get());
 
         double bestScore = Double.POSITIVE_INFINITY;
         Vec3d intercept = null;
@@ -588,8 +586,9 @@ public class Mace extends Module {
         windPitch = (float) -Math.toDegrees(Math.asin(Math.max(-1, Math.min(1, toIntercept.y / length))));
         windPitch = Math.max(windPitch, maxWindUpwardPitch.get().floatValue());
 
-        windThrowTicks = Math.max(1, delay - 1);
-        pearlDropPending = true;
+        // Fire now - no extra countdown that would let the pearl run ahead.
+        armStrafe(windYaw);
+        Rotations.rotate(windYaw, windPitch, 0, () -> throwHotbarItem(Items.WIND_CHARGE));
     }
 
     /** Watches for a pearl we throw ourselves; no mixin needed. */
@@ -721,12 +720,6 @@ public class Mace extends Module {
 
         detectPearlThrow();
         updatePearlObservation();
-
-        if (pearlDropPending && --windThrowTicks <= 0) {
-            pearlDropPending = false;
-            armStrafe(windYaw);
-            Rotations.rotate(windYaw, windPitch, 0, () -> throwHotbarItem(Items.WIND_CHARGE));
-        }
 
         updateElytraMacing();
 
