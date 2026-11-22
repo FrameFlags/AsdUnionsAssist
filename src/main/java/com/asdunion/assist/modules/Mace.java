@@ -328,6 +328,7 @@ public class Mace extends Module {
     private int windSeenTicks;
     private final List<float[]> pendingWindShots = new ArrayList<>();
     private Entity pearlDropTarget;
+    private Entity lookTarget;
     private int observeTicksLeft;
     private final List<Vec3d> pearlPositions = new ArrayList<>();
     private final List<Vec3d> pearlVelocities = new ArrayList<>();
@@ -363,6 +364,7 @@ public class Mace extends Module {
         strafeTicks = 0;
         observedPearl = null;
         pearlDropTarget = null;
+        lookTarget = null;
         pendingWindShots.clear();
     }
 
@@ -770,12 +772,10 @@ public class Mace extends Module {
         }
     }
 
-    /** Send the look packet ourselves so the server spawns the charge with this exact aim. */
+    /** Silent rotation: only the server sees the look packet, the player view is untouched. */
     private void throwWindCharge(float yaw, float pitch) {
         if (mc.player == null || mc.player.networkHandler == null) return;
         debug("wind throw using yaw=%.2f pitch=%.2f", yaw, pitch);
-        mc.player.setYaw(yaw);
-        mc.player.setPitch(pitch);
         mc.player.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(
             yaw, pitch, mc.player.isOnGround(), mc.player.horizontalCollision));
         throwHotbarItem(Items.WIND_CHARGE);
@@ -822,11 +822,12 @@ public class Mace extends Module {
         return findTarget(targetRange.get(), targetAngle.get(), false);
     }
 
-    /** Same targeter for the pearl drop: long range, players first. */
+    /** Only the entity actually under the crosshair - never a wide auto-target search. */
     private Entity findPearlTarget() {
-        Entity crosshair = mc.crosshairTarget instanceof EntityHitResult hit ? hit.getEntity() : null;
-        if (crosshair != null && isValidTarget(crosshair)) return crosshair;
-        return findTarget(256.0, 35.0, true);
+        if (mc.crosshairTarget instanceof EntityHitResult hit && isValidTarget(hit.getEntity())) {
+            return hit.getEntity();
+        }
+        return lookTarget != null && lookTarget.isAlive() ? lookTarget : null;
     }
 
     private Entity findTarget(double range, double angleDegrees, boolean preferPlayers) {
@@ -907,6 +908,13 @@ public class Mace extends Module {
         }
 
         if (strafeTicks > 0) strafeTicks--;
+
+        // Remember exactly what the player is aiming at, every tick.
+        if (mc.crosshairTarget instanceof EntityHitResult crosshair && isValidTarget(crosshair.getEntity())) {
+            lookTarget = crosshair.getEntity();
+        } else if (lookTarget != null && !lookTarget.isAlive()) {
+            lookTarget = null;
+        }
 
         detectPearlThrow();
         updatePearlObservation();
