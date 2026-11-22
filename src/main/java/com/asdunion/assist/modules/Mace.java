@@ -324,6 +324,7 @@ public class Mace extends Module {
     private boolean waitingForWind;
     private int highestWindId = -1;
     private int trackLogTimer;
+    private int windSeenTicks;
     private final List<float[]> pendingWindShots = new ArrayList<>();
     private Entity pearlDropTarget;
     private int observeTicksLeft;
@@ -535,6 +536,7 @@ public class Mace extends Module {
         trackedPearlId = pearl.getId();
         trackedWindId = -1;
         waitingForWind = false;
+        windSeenTicks = 0;
         pendingWindShots.clear();
         debug("pearl detected: id=%d pos=%s vel=%s target=%s", pearl.getId(),
             pearl.getEntityPos(), pearl.getVelocity(), target.getName().getString());
@@ -688,6 +690,8 @@ public class Mace extends Module {
             maxWindUpwardPitch.get());
         pendingWindShots.add(new float[] { windYaw, windPitch, throwDelay + 1 });
         debug("queued wind shot at +%d ticks", throwDelay + 1);
+        debug("throw origin: pos=%s yaw=%.2f pitch=%.2f", mc.player.getEntityPos(),
+            mc.player.getYaw(), mc.player.getPitch());
     }
 
     /** Watches for a pearl we throw ourselves; no mixin needed. */
@@ -727,6 +731,7 @@ public class Mace extends Module {
             trackedWindId = newestWindId;
             highestWindId = newestWindId;
             waitingForWind = false;
+            windSeenTicks = 0;
             debug("tracking wind id=%d", trackedWindId);
         }
 
@@ -749,7 +754,9 @@ public class Mace extends Module {
             return; // still waiting for the spawn packet is normal
         }
 
-        if (++trackLogTimer % 3 == 0) {
+        debug("wind flight tick %d: pos=%s vel=%s", ++windSeenTicks,
+            wind.getEntityPos(), wind.getVelocity());
+        if (trackLogTimer % 3 == 0) {
             debug("separation: %.2f blocks (pearl=%s wind=%s)",
                 pearl.getEntityPos().distanceTo(wind.getEntityPos()),
                 pearl.getEntityPos(), wind.getEntityPos());
