@@ -1,6 +1,7 @@
 package com.asdunion.assist.modules;
 
 import com.asdunion.assist.AsdUnionsAssist;
+import meteordevelopment.meteorclient.MeteorClient;
 import meteordevelopment.meteorclient.events.entity.player.AttackEntityEvent;
 import meteordevelopment.meteorclient.events.entity.player.DoAttackEvent;
 import meteordevelopment.meteorclient.events.entity.player.PlayerMoveEvent;
@@ -278,6 +279,13 @@ public class Mace extends Module {
         .build()
     );
 
+    private final Setting<Boolean> pearlDebug = sgPearl.add(new BoolSetting.Builder()
+        .name("pearl-debug-log")
+        .description("Write the pearl drop decision chain to latest.log for debugging.")
+        .defaultValue(true)
+        .build()
+    );
+
     private final Setting<Integer> observeTicks = sgPearl.add(new IntSetting.Builder()
         .name("observe-ticks")
         .description("Watch the pearl this many ticks before aiming. 0 = aim immediately from its spawn velocity.")
@@ -453,6 +461,11 @@ public class Mace extends Module {
     }
 
 
+    private void debug(String format, Object... args) {
+        if (!pearlDebug.get()) return;
+        MeteorClient.LOG.info("[PearlDrop] " + String.format(format, args));
+    }
+
     /** One-key version: throw the pearl; the wind charge is handled on detection. */
     private void triggerPearlDrop() {
         if (mc.player == null || mc.world == null) return;
@@ -468,6 +481,9 @@ public class Mace extends Module {
         }
 
         info("Pearl target: " + target.getName().getString());
+        debug("keybind: target=%s at (%.1f, %.1f, %.1f)", target.getName().getString(),
+            target.getX(), target.getY(), target.getZ());
+        debug("keybind: throwing pearl");
         throwHotbarItem(Items.ENDER_PEARL);
     }
 
@@ -483,6 +499,8 @@ public class Mace extends Module {
             return;
         }
 
+        debug("pearl detected: id=%d pos=%s vel=%s target=%s", pearl.getId(),
+            pearl.getEntityPos(), pearl.getVelocity(), target.getName().getString());
         pearlDropTarget = target;
         observedPearl = pearl;
         pearlPositions.clear();
@@ -491,6 +509,7 @@ public class Mace extends Module {
         pearlVelocities.add(pearl.getVelocity());
         observeTicksLeft = observeTicks.get();
 
+        debug("starting observation: ticks=%d", observeTicksLeft);
         if (observeTicksLeft <= 0) finishPearlObservation();
     }
 
@@ -499,6 +518,7 @@ public class Mace extends Module {
         if (observedPearl == null) return;
 
         if (!observedPearl.isAlive()) {
+            debug("pearl died before aiming - abort");
             observedPearl = null;
             pearlDropTarget = null;
             return;
@@ -507,6 +527,8 @@ public class Mace extends Module {
         pearlPositions.add(observedPearl.getEntityPos());
         pearlVelocities.add(observedPearl.getVelocity());
 
+        debug("sample: pos=%s vel=%s remaining=%d", observedPearl.getEntityPos(),
+            observedPearl.getVelocity(), observeTicksLeft - 1);
         if (--observeTicksLeft > 0) return;
         finishPearlObservation();
     }
@@ -515,8 +537,14 @@ public class Mace extends Module {
         observedPearl = null;
         Entity target = pearlDropTarget;
         pearlDropTarget = null;
-        if (target == null || mc.player == null) return;
-        if (pearlPositions.isEmpty() || pearlVelocities.isEmpty()) return;
+        if (target == null || mc.player == null) {
+            debug("abort: no target or no player");
+            return;
+        }
+        if (pearlPositions.isEmpty() || pearlVelocities.isEmpty()) {
+            debug("abort: no position samples");
+            return;
+        }
 
         // With a single sample (observe-ticks = 0) fall back to vanilla values.
         // Fit drag from horizontal speeds, then gravity from vertical speeds.
@@ -542,6 +570,7 @@ public class Mace extends Module {
             ? gravitySum / (pearlVelocities.size() - 1)
             : 0.03;
         gravity = Math.max(0.0, Math.min(0.2, gravity));
+        debug("fitted from %d samples: drag=%.5f gravity=%.5f", pearlVelocities.size(), drag, gravity);
 
         Vec3d origin = new Vec3d(mc.player.getX(), mc.player.getEyeY(), mc.player.getZ());
         Vec3d aim = target.getBoundingBox().getCenter().add(0, pearlDropHeight.get(), 0);
@@ -553,6 +582,7 @@ public class Mace extends Module {
 
         double bestScore = Double.POSITIVE_INFINITY;
         Vec3d intercept = null;
+        int bestTickForLog = 0;
 
         for (int t = 1; t <= 100; t++) {
             vel = vel.multiply(drag).add(0, -gravity, 0);
@@ -576,19 +606,31 @@ public class Mace extends Module {
             if (score < bestScore) {
                 bestScore = score;
                 intercept = pos;
+                bestTickForLog = t;
             }
         }
 
-        if (intercept == null) return;
+        if (intercept == null) {
+            debug("abort: no reachable intercept");
+            return;
+        }
+        debug("intercept at tick %d: pos=%s need=%.2f travel=%.2f score=%.2f",
+            bestTickForLog, intercept, origin.distanceTo(intercept), 1.5 * (bestTickForLog - delay), bestScore);
 
         Vec3d toIntercept = intercept.subtract(origin);
         double length = toIntercept.length();
-        if (length < 1.0E-6) return;
+        if (length < 1.0E-6) {
+            debug("abort: zero-length aim vector");
+            return;
+        }
 
         windYaw = (float) Math.toDegrees(Math.atan2(-toIntercept.x, toIntercept.z));
         windPitch = (float) -Math.toDegrees(Math.asin(Math.max(-1, Math.min(1, toIntercept.y / length))));
         windPitch = Math.max(windPitch, maxWindUpwardPitch.get().floatValue());
 
+        debug("aim solved: yaw=%.2f pitch=%.2f (cap %.2f) delay=%d", windYaw, windPitch,
+            maxWindUpwardPitch.get(), delay);
+        debug("throwing wind charge now");
         // Fire now - no extra countdown that would let the pearl run ahead.
         armStrafe(windYaw);
         Rotations.rotate(windYaw, windPitch, 0, () -> throwHotbarItem(Items.WIND_CHARGE));
@@ -610,13 +652,24 @@ public class Mace extends Module {
     }
 
     private void throwHotbarItem(Item item) {
-        if (mc.player == null || mc.interactionManager == null) return;
+        if (mc.player == null || mc.interactionManager == null) {
+            debug("throw abort: no player or interaction manager");
+            return;
+        }
         var found = InvUtils.findInHotbar(item);
-        if (!found.found()) return;
+        if (!found.found()) {
+            debug("throw abort: no %s in hotbar", item.getName().getString());
+            return;
+        }
 
         int previous = mc.player.getInventory().getSelectedSlot();
-        if (!InvUtils.swap(found.slot(), false)) return;
-        mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
+        if (!InvUtils.swap(found.slot(), false)) {
+            debug("throw abort: swap failed for slot %d", found.slot());
+            return;
+        }
+        debug("throw: %s from slot %d (previous %d)", item.getName().getString(), found.slot(), previous);
+        var result = mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
+        debug("throw result: %s cooldown=%.2f", result, mc.player.getItemUseCooldown());
         InvUtils.swap(previous, false);
     }
 
