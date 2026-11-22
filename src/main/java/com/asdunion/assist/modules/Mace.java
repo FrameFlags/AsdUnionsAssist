@@ -301,6 +301,7 @@ public class Mace extends Module {
     private EnderPearlEntity observedPearl;
     private int trackedPearlId = -1;
     private int trackedWindId = -1;
+    private boolean waitingForWind;
     private int trackLogTimer;
     private Entity pearlDropTarget;
     private int observeTicksLeft;
@@ -505,6 +506,7 @@ public class Mace extends Module {
 
         trackedPearlId = pearl.getId();
         trackedWindId = -1;
+        waitingForWind = false;
         debug("pearl detected: id=%d pos=%s vel=%s target=%s", pearl.getId(),
             pearl.getEntityPos(), pearl.getVelocity(), target.getName().getString());
         pearlDropTarget = target;
@@ -658,26 +660,41 @@ public class Mace extends Module {
 
     /** Log the real distance between our pearl and wind charge each few ticks. */
     private void trackProjectiles() {
-        if (!pearlDebug.get() || mc.world == null) return;
+        if (!pearlDebug.get() || mc.world == null || mc.player == null) return;
         if (trackedPearlId < 0) return;
 
+        Box area = new Box(mc.player.getBlockPos()).expand(128);
         EnderPearlEntity pearl = null;
         WindChargeEntity wind = null;
+        int newestWindId = -1;
         for (net.minecraft.entity.Entity e : mc.world.getEntitiesByClass(net.minecraft.entity.Entity.class,
-            new Box(mc.player.getBlockPos()).expand(128), entity -> true)) {
+            area, entity -> true)) {
             if (e.getId() == trackedPearlId && e instanceof EnderPearlEntity p) pearl = p;
-            if (e.getId() == trackedWindId && e instanceof WindChargeEntity w) wind = w;
+            if (e instanceof WindChargeEntity w && w.getOwner() == mc.player && w.getId() > newestWindId) {
+                newestWindId = w.getId();
+            }
+            if (e.getId() == trackedWindId && e instanceof WindChargeEntity w2) wind = w2;
+        }
+
+        if (waitingForWind && newestWindId >= 0) {
+            trackedWindId = newestWindId;
+            waitingForWind = false;
+            debug("tracking wind id=%d", trackedWindId);
         }
 
         if (pearl == null) {
             debug("pearl gone (teleported/hit) wind=%s", wind == null ? "gone" : "still flying");
             trackedPearlId = -1;
+            waitingForWind = false;
             return;
         }
+
         if (wind == null) {
-            if (trackedWindId >= 0) debug("wind gone before pearl: pearl pos=%s", pearl.getEntityPos());
-            trackedWindId = -1;
-            return;
+            if (trackedWindId >= 0 && !waitingForWind) {
+                debug("wind gone before pearl: pearl pos=%s", pearl.getEntityPos());
+                trackedWindId = -1;
+            }
+            return; // still waiting for the spawn packet is normal
         }
 
         if (++trackLogTimer % 3 == 0) {
@@ -708,12 +725,9 @@ public class Mace extends Module {
         debug("throw result: %s", result);
         InvUtils.swap(previous, false);
 
-        // Watch this wind charge so we can see whether it actually meets the pearl.
-        for (WindChargeEntity wind : mc.world.getEntitiesByClass(WindChargeEntity.class,
-            new Box(mc.player.getBlockPos()).expand(16), e -> e.getOwner() == mc.player)) {
-            if (wind.getId() > trackedWindId) trackedWindId = wind.getId();
-        }
-        debug("tracking wind id=%d", trackedWindId);
+        // The client receives the spawn packet a tick later, so wait for it.
+        waitingForWind = true;
+        debug("waiting for wind entity spawn");
     }
 
     private boolean isValidTarget(Entity entity) {
