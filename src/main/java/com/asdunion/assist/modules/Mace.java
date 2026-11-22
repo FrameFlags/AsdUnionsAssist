@@ -270,6 +270,16 @@ public class Mace extends Module {
         .build()
     );
 
+    private final Setting<Integer> windShots = sgPearl.add(new IntSetting.Builder()
+        .name("wind-shots")
+        .description("How many wind charges to throw with small angle variations. More = more reliable, costs more charges.")
+        .defaultValue(2)
+        .min(1)
+        .max(4)
+        .sliderRange(1, 4)
+        .build()
+    );
+
     private final Setting<Double> maxWindUpwardPitch = sgPearl.add(new DoubleSetting.Builder()
         .name("max-upward-pitch")
         .description("Most upward wind charge angle allowed. -90 (default) means no cap - steep upward throws are often required to catch the pearl early.")
@@ -304,6 +314,7 @@ public class Mace extends Module {
     private boolean waitingForWind;
     private int highestWindId = -1;
     private int trackLogTimer;
+    private final List<float[]> pendingWindShots = new ArrayList<>();
     private Entity pearlDropTarget;
     private int observeTicksLeft;
     private final List<Vec3d> pearlPositions = new ArrayList<>();
@@ -340,6 +351,7 @@ public class Mace extends Module {
         strafeTicks = 0;
         observedPearl = null;
         pearlDropTarget = null;
+        pendingWindShots.clear();
     }
 
     @Override
@@ -513,6 +525,7 @@ public class Mace extends Module {
         trackedPearlId = pearl.getId();
         trackedWindId = -1;
         waitingForWind = false;
+        pendingWindShots.clear();
         debug("pearl detected: id=%d pos=%s vel=%s target=%s", pearl.getId(),
             pearl.getEntityPos(), pearl.getVelocity(), target.getName().getString());
         pearlDropTarget = target;
@@ -598,47 +611,27 @@ public class Mace extends Module {
         // The rotation callback fires next tick; the aim assumes that timing.
         int delay = 1 + Math.max(0, windThrowDelay.get());
 
-        double bestScore = Double.POSITIVE_INFINITY;
-        Vec3d intercept = null;
-        Vec3d bestDirection = null;
-        int bestTickForLog = 0;
-
-        for (int t = 1; t <= 100; t++) {
-            vel = vel.multiply(drag).add(0, -gravity, 0);
-            pos = pos.add(vel);
-            if (pos.y < groundY) break; // the pearl would have landed already
-
-            int m = t - delay;
-            if (m <= 0) continue;
-
-            double horizontalToAim = Math.hypot(pos.x - aim.x, pos.z - aim.z);
-            // Projectiles inherit the shooter's movement. The wind charge is
-            // constant-speed 1.5 along our aim PLUS that movement vector.
-            Vec3d targetVec = pos.subtract(windOrigin).subtract(inherited.multiply(m));
-            double need = targetVec.length();
-            double travel = 1.5 * m;
-            double heightError = pos.y < aim.y ? (aim.y - pos.y) * 6.0 : (pos.y - aim.y) * 1.2;
-            double score = Math.abs(need - travel) * 10.0
-                + horizontalToAim * 0.2
-                + heightError * 0.2
-                + t * 0.05;
-
-            if (score < bestScore) {
-                bestScore = score;
-                intercept = pos;
-                bestDirection = targetVec;
-                bestTickForLog = t;
-            }
+        // First pass: only consider the pearl while it is still above the
+        // intended height. Fall back to any point above the target if that
+        // finds nothing (flat throws that never reach the height).
+        InterceptResult result = solveIntercept(pos, vel, drag, gravity, origin, windOrigin,
+            inherited, aim, Math.max(aim.y, groundY + 0.5), delay);
+        if (result == null) {
+            result = solveIntercept(pos, vel, drag, gravity, origin, windOrigin,
+                inherited, aim, groundY, delay);
         }
 
-        if (intercept == null) {
+        if (result == null) {
             debug("abort: no reachable intercept");
             return;
         }
+        Vec3d intercept = result.point;
+        Vec3d toIntercept = result.direction;
+        double bestScore = result.score;
+        int bestTickForLog = result.tick;
         debug("intercept at tick %d: pos=%s need=%.2f travel=%.2f score=%.2f",
             bestTickForLog, intercept, origin.distanceTo(intercept), 1.5 * (bestTickForLog - delay), bestScore);
 
-        Vec3d toIntercept = bestDirection != null ? bestDirection : intercept.subtract(origin);
         double length = toIntercept.length();
         if (length < 1.0E-6) {
             debug("abort: zero-length aim vector");
@@ -651,10 +644,63 @@ public class Mace extends Module {
 
         debug("aim solved: yaw=%.2f pitch=%.2f (cap %.2f) delay=%d", windYaw, windPitch,
             maxWindUpwardPitch.get(), delay);
-        debug("throwing wind charge now");
-        // Fire now - no extra countdown that would let the pearl run ahead.
-        armStrafe(windYaw);
-        Rotations.rotate(windYaw, windPitch, 0, () -> throwHotbarItem(Items.WIND_CHARGE));
+        int shots = windShots.get();
+        for (int i = 0; i < shots; i++) {
+            float yawOffset = i == 0 ? 0 : (i % 2 == 1 ? 1.5f : -1.5f);
+            float pitchOffset = i == 0 ? 0 : (i % 2 == 1 ? 1.0f : -1.0f);
+            pendingWindShots.add(new float[] { windYaw + yawOffset, windPitch + pitchOffset, 1 + i * 2 });
+        }
+        debug("queued %d wind shot(s)", shots);
+    }
+
+    /** Solve one pass of the intercept search with a minimum height. */
+    private static InterceptResult solveIntercept(Vec3d startPos, Vec3d startVel, double drag, double gravity,
+                                                   Vec3d origin, Vec3d windOrigin, Vec3d inherited,
+                                                   Vec3d aim, double minY, int delay) {
+        Vec3d pos = startPos;
+        Vec3d vel = startVel;
+        double bestScore = Double.POSITIVE_INFINITY;
+        Vec3d bestPoint = null;
+        Vec3d bestDir = null;
+        int bestTick = 0;
+
+        for (int t = 1; t <= 100; t++) {
+            vel = vel.multiply(drag).add(0, -gravity, 0);
+            pos = pos.add(vel);
+            if (pos.y < minY) break;
+
+            int m = t - delay;
+            if (m <= 0) continue;
+
+            double horizontalToAim = Math.hypot(pos.x - aim.x, pos.z - aim.z);
+            Vec3d targetVec = pos.subtract(windOrigin).subtract(inherited.multiply(m));
+            double need = targetVec.length();
+            double travel = 1.5 * m;
+            double heightError = pos.y < aim.y ? (aim.y - pos.y) * 6.0 : (pos.y - aim.y) * 1.2;
+            double score = Math.abs(need - travel) * 10.0 + horizontalToAim * 0.2
+                + heightError * 0.2 + t * 0.2;
+
+            if (score < bestScore) {
+                bestScore = score;
+                bestPoint = pos;
+                bestDir = targetVec;
+                bestTick = t;
+            }
+        }
+        return bestPoint == null ? null : new InterceptResult(bestPoint, bestDir, bestScore, bestTick);
+    }
+
+    private static class InterceptResult {
+        final Vec3d point;
+        final Vec3d direction;
+        final double score;
+        final int tick;
+        InterceptResult(Vec3d point, Vec3d direction, double score, int tick) {
+            this.point = point;
+            this.direction = direction;
+            this.score = score;
+            this.tick = tick;
+        }
     }
 
     /** Watches for a pearl we throw ourselves; no mixin needed. */
@@ -849,6 +895,14 @@ public class Mace extends Module {
         detectPearlThrow();
         updatePearlObservation();
         trackProjectiles();
+
+        for (int i = pendingWindShots.size() - 1; i >= 0; i--) {
+            float[] shot = pendingWindShots.get(i);
+            if (--shot[2] > 0) continue;
+            pendingWindShots.remove(i);
+            armStrafe(shot[0]);
+            Rotations.rotate(shot[0], shot[1], 100, () -> throwHotbarItem(Items.WIND_CHARGE));
+        }
 
         updateElytraMacing();
 
