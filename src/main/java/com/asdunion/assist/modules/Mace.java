@@ -33,6 +33,7 @@ import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.entity.projectile.WindChargeEntity;
 import net.minecraft.entity.projectile.thrown.EnderPearlEntity;
 import net.minecraft.item.Item;
+import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.item.MaceItem;
@@ -733,6 +734,12 @@ public class Mace extends Module {
             waitingForWind = false;
             windSeenTicks = 0;
             debug("tracking wind id=%d", trackedWindId);
+            for (net.minecraft.entity.Entity e2 : mc.world.getEntitiesByClass(net.minecraft.entity.Entity.class,
+                area, entity -> true)) {
+                if (e2.getId() == trackedWindId && e2 instanceof WindChargeEntity w) {
+                    debug("wind first seen: pos=%s vel=%s", w.getEntityPos(), w.getVelocity());
+                }
+            }
         }
 
         if (pearl == null) {
@@ -761,6 +768,17 @@ public class Mace extends Module {
                 pearl.getEntityPos().distanceTo(wind.getEntityPos()),
                 pearl.getEntityPos(), wind.getEntityPos());
         }
+    }
+
+    /** Send the look packet ourselves so the server spawns the charge with this exact aim. */
+    private void throwWindCharge(float yaw, float pitch) {
+        if (mc.player == null || mc.player.networkHandler == null) return;
+        debug("wind throw using yaw=%.2f pitch=%.2f", yaw, pitch);
+        mc.player.setYaw(yaw);
+        mc.player.setPitch(pitch);
+        mc.player.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(
+            yaw, pitch, mc.player.isOnGround()));
+        throwHotbarItem(Items.WIND_CHARGE);
     }
 
     private void throwHotbarItem(Item item) {
@@ -899,7 +917,7 @@ public class Mace extends Module {
             if (--shot[2] > 0) continue;
             pendingWindShots.remove(i);
             armStrafe(shot[0]);
-            Rotations.rotate(shot[0], shot[1], 100, () -> throwHotbarItem(Items.WIND_CHARGE));
+            throwWindCharge(shot[0], shot[1]);
         }
 
         updateElytraMacing();
