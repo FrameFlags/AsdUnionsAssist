@@ -10,7 +10,8 @@ import net.minecraft.text.Text;
 /** Private chat command for looking up locator-tracked player coordinates. */
 public class LocateCommand extends Command {
     public LocateCommand() {
-        super("locate", "Shows a tracked player's overworld and nether coordinates. Only visible to you.");
+        super("playerlocate", "Shows a tracked player's overworld and nether coordinates. Only visible to you.",
+            "plocate", "player-locate");
     }
 
     @Override
