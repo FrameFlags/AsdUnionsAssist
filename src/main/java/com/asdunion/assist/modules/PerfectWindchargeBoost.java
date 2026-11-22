@@ -7,6 +7,7 @@ import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
+import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.Entity;
 import net.minecraft.util.math.Vec3d;
 
@@ -39,6 +40,7 @@ public class PerfectWindchargeBoost extends Module {
     );
 
     private static double velocityBeforeBurst;
+    private static final MinecraftClient CLIENT = MinecraftClient.getInstance();
 
     public PerfectWindchargeBoost() {
         super(AsdUnionsAssist.CATEGORY, "perfect-windcharge-boost",
@@ -51,26 +53,26 @@ public class PerfectWindchargeBoost extends Module {
 
     /** Called from the mixin right before the wind charge explosion is created. */
     public static void onBurstStart() {
-        if (mc.player != null) velocityBeforeBurst = mc.player.getVelocity().y;
+        if (CLIENT.player != null) velocityBeforeBurst = CLIENT.player.getVelocity().y;
     }
 
     /** Called from the mixin after vanilla knockback has been applied. */
     public static void onBurstEnd(Vec3d pos, Entity owner) {
         PerfectWindchargeBoost module = get();
-        if (module == null || !module.isActive() || mc.player == null) return;
-        if (owner != mc.player) return; // only our own wind charges
+        if (module == null || !module.isActive() || CLIENT.player == null) return;
+        if (owner != CLIENT.player) return; // only our own wind charges
 
         // Only override when the burst actually pushed us upward.
-        if (mc.player.getVelocity().y <= velocityBeforeBurst + 0.01) return;
+        if (CLIENT.player.getVelocity().y <= velocityBeforeBurst + 0.01) return;
 
         double vertical = module.upwardVelocity.get();
-        Vec3d velocity = mc.player.getVelocity();
+        Vec3d velocity = CLIENT.player.getVelocity();
         if (module.keepHorizontal.get()) {
-            mc.player.setVelocity(velocity.x, vertical, velocity.z);
+            CLIENT.player.setVelocity(velocity.x, vertical, velocity.z);
         } else {
-            mc.player.setVelocity(0, vertical, 0);
+            CLIENT.player.setVelocity(0, vertical, 0);
         }
 
-        if (module.clearFallDamage.get()) mc.player.fallDistance = 0;
+        if (module.clearFallDamage.get()) CLIENT.player.fallDistance = 0;
     }
 }

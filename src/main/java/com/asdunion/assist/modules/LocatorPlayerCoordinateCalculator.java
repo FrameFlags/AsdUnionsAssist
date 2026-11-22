@@ -65,7 +65,10 @@ public class LocatorPlayerCoordinateCalculator extends Module {
 
     private record Coordinates(double x, double y, double z, boolean exact) {}
 
+    private record Observation(double x, double z, double bearing, long time) {}
+
     private final Map<String, List<Visit>> visits = new java.util.LinkedHashMap<>();
+    private final Map<String, List<Observation>> observations = new java.util.LinkedHashMap<>();
     private final File store;
 
     private int tickCounter;
@@ -124,16 +127,32 @@ public class LocatorPlayerCoordinateCalculator extends Module {
             Optional<UUID> id = source.left();
             if (id.isEmpty()) return;
 
-            Coordinates coords = coordinates(waypoint, id.get());
-            if (coords == null) return;
-
             String key = "p-" + id.get();
             String name = resolveName(id.get());
-            List<Visit> list = visits.get(key);
-            double heading = list == null || list.isEmpty() ? Double.NaN
-                : headingTowards(list.get(list.size() - 1), coords.x(), coords.z());
 
-            record(name, key, dimension, coords.x(), coords.y(), coords.z(), heading, false);
+            Coordinates coords = coordinates(waypoint, id.get());
+            if (coords != null) {
+                List<Visit> list = visits.get(key);
+                double heading = list == null || list.isEmpty() ? Double.NaN
+                    : headingTowards(list.get(list.size() - 1), coords.x(), coords.z());
+
+                record(name, key, dimension, coords.x(), coords.y(), coords.z(), heading, false);
+                return;
+            }
+
+            // Direction-only waypoint: remember where we stood and which way
+            // the bar pointed, then triangulate once we have moved.
+            Object azimuth = readField(waypoint, "azimuth");
+            if (!(azimuth instanceof Float bearing)) return;
+
+            List<Observation> seen = observations.computeIfAbsent(key, k -> new ArrayList<>());
+            seen.add(new Observation(mc.player.getX(), mc.player.getZ(), bearing, System.currentTimeMillis()));
+            while (seen.size() > 24) seen.remove(0);
+
+            double[] point = triangulate(seen);
+            if (point != null) {
+                record(name, key, dimension, point[0], mc.player.getY(), point[1], Double.NaN, false);
+            }
         });
 
         if (dirty) save();
@@ -159,6 +178,38 @@ public class LocatorPlayerCoordinateCalculator extends Module {
         double dx = x - from.x(), dz = z - from.z();
         if (dx * dx + dz * dz < 1.0E-4) return Double.NaN;
         return Math.toDegrees(Math.atan2(-dx, dz));
+    }
+
+    /**
+     * Intersects two bearings taken from different positions. Vanilla stores
+     * azimuth in radians as an absolute compass bearing, so the ray pointing
+     * at the player is (-sin(bearing), cos(bearing)).
+     */
+    private static double[] triangulate(List<Observation> seen) {
+        if (seen.size() < 2) return null;
+        Observation a = seen.get(seen.size() - 1);
+
+        for (int i = seen.size() - 2; i >= 0; i--) {
+            Observation b = seen.get(i);
+            double ox = a.x() - b.x(), oz = a.z() - b.z();
+            if (ox * ox + oz * oz < 100) continue; // need >= 10 blocks of movement
+
+            double d1x = -Math.sin(a.bearing()), d1z = Math.cos(a.bearing());
+            double d2x = -Math.sin(b.bearing()), d2z = Math.cos(b.bearing());
+            double denominator = d1x * d2z - d1z * d2x;
+            if (Math.abs(denominator) < 1.0E-4) continue;
+
+            double cross = (b.x() - a.x()) * d2z - (b.z() - a.z()) * d2x;
+            double t = cross / denominator;
+            if (t <= 0 || !Double.isFinite(t)) continue;
+
+            double x = a.x() + t * d1x;
+            double z = a.z() + t * d1z;
+            if (!Double.isFinite(x) || !Double.isFinite(z)) continue;
+            if (Math.abs(x) > 3.0E7 || Math.abs(z) > 3.0E7) continue;
+            return new double[] { x, z };
+        }
+        return null;
     }
 
     // ── /locate API ───────────────────────────────────────────────────────────
@@ -258,7 +309,7 @@ public class LocatorPlayerCoordinateCalculator extends Module {
             var player = mc.world.getPlayerByUuid(uuid);
             if (player != null) return player.getName().getString();
         }
-        return uuid.toString().substring(0, 8);
+        return "unknown";
     }
 
     private static Object readField(Object object, String name) {
