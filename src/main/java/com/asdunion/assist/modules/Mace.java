@@ -669,7 +669,7 @@ public class Mace extends Module {
         }
         debug("throw: %s from slot %d (previous %d)", item.getName().getString(), found.slot(), previous);
         var result = mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
-        debug("throw result: %s cooldown=%.2f", result, mc.player.getItemUseCooldown());
+        debug("throw result: %s", result);
         InvUtils.swap(previous, false);
     }
 
