@@ -269,6 +269,16 @@ public class Mace extends Module {
 
     private Entity pearlTarget;
     private final Set<Integer> seenPearls = new HashSet<>();
+    private final Setting<Double> maxWindUpwardPitch = sgPearl.add(new DoubleSetting.Builder()
+        .name("max-upward-pitch")
+        .description("Most upward wind charge angle allowed. 0 = never aim above level, so it meets the pearl as it falls.")
+        .defaultValue(0)
+        .min(-45)
+        .max(45)
+        .sliderRange(-45, 45)
+        .build()
+    );
+
     private boolean pearlDropPending;
     private int windThrowTicks;
     private float windYaw;
@@ -483,6 +493,11 @@ public class Mace extends Module {
             vel = vel.multiply(0.99).add(0, -0.03, 0);
             pos = pos.add(vel);
 
+            // Aim only at the descending half of the arc. A wind charge flies
+            // straight, so meeting the pearl while it rises needs a steep
+            // upward throw and sails straight past it.
+            if (vel.y >= 0) continue;
+
             int m = t - delay;
             if (m <= 0) continue;
 
@@ -491,7 +506,7 @@ public class Mace extends Module {
             double travel = 1.5 * 19 * (1 - Math.pow(0.95, m));
             double score = horizontalToAim * 2.0
                 + Math.abs(need - travel) * 3.0
-                + Math.max(0, aim.y - pos.y) * 1.5;
+                + Math.abs(pos.y - aim.y) * 2.5;
 
             if (score < bestScore) {
                 bestScore = score;
@@ -507,6 +522,9 @@ public class Mace extends Module {
 
         windYaw = (float) Math.toDegrees(Math.atan2(-toIntercept.x, toIntercept.z));
         windPitch = (float) -Math.toDegrees(Math.asin(Math.max(-1, Math.min(1, toIntercept.y / length))));
+        // Negative pitch aims upward; cap it so the wind charge never sails
+        // over a falling pearl. Positive pitch (downward) is always allowed.
+        windPitch = Math.max(windPitch, maxWindUpwardPitch.get().floatValue());
 
         windThrowTicks = delay + 1; // +1: the rotation callback runs next tick
         pearlDropPending = true;
