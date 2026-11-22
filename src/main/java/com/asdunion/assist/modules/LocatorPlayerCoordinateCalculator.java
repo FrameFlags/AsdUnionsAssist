@@ -73,6 +73,11 @@ public class LocatorPlayerCoordinateCalculator extends Module {
         .visible(showMap::get).build()
     );
 
+    private final Setting<Boolean> showAllDimensions = sgTracker.add(new BoolSetting.Builder()
+        .name("show-all-dimensions").description("Plot saved spots from every dimension. Off: only the dimension you are in.")
+        .defaultValue(false).build()
+    );
+
     private final Setting<Boolean> trackSelf = sgTracker.add(new BoolSetting.Builder()
         .name("track-self").description("Record your own positions too (green dot).")
         .defaultValue(true).build()
@@ -161,7 +166,7 @@ public class LocatorPlayerCoordinateCalculator extends Module {
             Optional<UUID> id = source.left();
             if (id.isEmpty()) return;
 
-            Coordinates coords = coordinates(waypoint);
+            Coordinates coords = coordinates(waypoint, id.get());
             if (coords == null) return;
 
             String key = "p-" + id.get();
@@ -228,7 +233,7 @@ public class LocatorPlayerCoordinateCalculator extends Module {
             Either<UUID, String> source = waypoint.getSource();
             Optional<UUID> id = source.left();
             if (id.isEmpty()) return;
-            Coordinates coords = coordinates(waypoint);
+            Coordinates coords = coordinates(waypoint, id.get());
             if (coords == null) return;
             double distance = Math.sqrt(waypoint.squaredDistanceTo(mc.player));
             out.add(new Entry(resolveName(id.get()), coords.x(), coords.y(), coords.z(), distance, coords.exact()));
@@ -296,8 +301,10 @@ public class LocatorPlayerCoordinateCalculator extends Module {
         out.add(new Point(mc.player.getX(), mc.player.getY(), mc.player.getZ(),
             mc.player.getYaw(), GREEN, null, true));
 
+        String currentDimension = mc.world.getRegistryKey().getValue().getPath();
         for (List<Visit> list : visits.values()) {
             for (Visit v : list) {
+                if (!showAllDimensions.get() && !v.dimension().equals(currentDimension)) continue;
                 out.add(new Point(v.x(), v.y(), v.z(), v.heading(), v.color(), v, false));
             }
         }
@@ -307,7 +314,7 @@ public class LocatorPlayerCoordinateCalculator extends Module {
             Either<UUID, String> source = waypoint.getSource();
             Optional<UUID> id = source.left();
             if (id.isEmpty()) return;
-            Coordinates coords = coordinates(waypoint);
+            Coordinates coords = coordinates(waypoint, id.get());
             if (coords == null) return;
 
             String key = "p-" + id.get();
@@ -379,31 +386,29 @@ public class LocatorPlayerCoordinateCalculator extends Module {
 
     // ── Waypoint helpers ──────────────────────────────────────────────────────
 
-    /** Handles exact positions, chunk positions and azimuth-only waypoints. */
-    private Coordinates coordinates(TrackedWaypoint waypoint) {
-        if (mc.player == null) return null;
+    /** Exact block-centre coordinates, matching the vanilla locator bar. */
+    private Coordinates coordinates(TrackedWaypoint waypoint, UUID uuid) {
+        if (mc.player == null || mc.world == null) return null;
 
         Object blockPos = readField(waypoint, "pos");
         if (blockPos instanceof Vec3i pos) {
-            return new Coordinates(pos.getX(), pos.getY(), pos.getZ(), true);
+            // Vanilla uses the live entity position while it sits within 3
+            // blocks of the transmitted block, otherwise the block centre.
+            var entity = mc.world.getPlayerByUuid(uuid);
+            if (entity != null && entity.getBlockPos().getManhattanDistance(pos) <= 3) {
+                return new Coordinates(entity.getX(), entity.getY(), entity.getZ(), true);
+            }
+            return new Coordinates(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, true);
         }
 
         Object chunkPos = readField(waypoint, "chunkPos");
         if (chunkPos instanceof ChunkPos chunk) {
-            return new Coordinates((double) chunk.x * 16, mc.player.getY(), (double) chunk.z * 16, false);
+            var centre = chunk.getCenterAtY(mc.player.getBlockY());
+            return new Coordinates(centre.getX() + 0.5, centre.getY() + 0.5, centre.getZ() + 0.5, false);
         }
 
-        Object azimuth = readField(waypoint, "azimuth");
-        if (azimuth instanceof Float angle) {
-            double distance = Math.sqrt(waypoint.squaredDistanceTo(mc.player));
-            double rad = Math.toRadians(angle);
-            return new Coordinates(
-                mc.player.getX() - Math.sin(rad) * distance,
-                mc.player.getY(),
-                mc.player.getZ() + Math.cos(rad) * distance,
-                false
-            );
-        }
+        // Azimuth-only waypoints have infinite distance in vanilla, so they
+        // carry no usable coordinate and must not be plotted as one.
         return null;
     }
 
