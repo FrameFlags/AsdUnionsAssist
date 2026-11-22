@@ -309,8 +309,8 @@ public class Mace extends Module {
 
     private final Setting<Integer> observeTicks = sgPearl.add(new IntSetting.Builder()
         .name("observe-ticks")
-        .description("Watch the pearl this many ticks before aiming. 0 = aim immediately from its spawn velocity.")
-        .defaultValue(0)
+        .description("Watch the pearl this many ticks before aiming. Uses its REAL measured drag/gravity and position.")
+        .defaultValue(4)
         .min(0)
         .max(20)
         .sliderRange(0, 12)
@@ -762,6 +762,10 @@ public class Mace extends Module {
             trackedPearlId = -1;
             waitingForWind = false;
             return;
+        }
+
+        if (++trackLogTimer % 3 == 0) {
+            debug("pearl actual: pos=%s vel=%s", pearl.getEntityPos(), pearl.getVelocity());
         }
 
         if (wind == null) {
