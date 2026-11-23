@@ -64,7 +64,7 @@ public class AntiServerCheck extends Module {
     private final Setting<List<String>> blockedKeywords = sgGeneral.add(new StringListSetting.Builder()
         .name("blocked-channels")
         .description("Outgoing channels containing any of these keywords are blocked.")
-        .defaultValue("fabric", "forge", "meteor", "baritone", "minecraft:register", "minecraft:brand")
+        .defaultValue("fabric", "forge", "meteor", "baritone", "minecraft:register")
         .visible(blockChannels::get)
         .build()
     );
@@ -123,6 +123,22 @@ public class AntiServerCheck extends Module {
                 + " data=" + payload.payload());
         }
 
+        // Brand must be handled BEFORE channel blocking: a vanilla client always
+        // sends one, so dropping it is itself a detection signal.
+        if (id.equals(BrandCustomPayload.ID.id())) {
+            if (spoofBrand.get()) {
+                if (dedupeBrand.get() && !brandSent.add(event.connection)) {
+                    log("BLOCKED duplicate brand payload");
+                    event.cancel();
+                    return;
+                }
+                log("Brand spoofed: " + brand.get());
+                event.sendSilently(new CustomPayloadC2SPacket(new BrandCustomPayload(brand.get())));
+                event.cancel();
+            }
+            return;
+        }
+
         if (blockChannels.get()) {
             for (String keyword : blockedKeywords.get()) {
                 if (id.toString().toLowerCase().contains(keyword.toLowerCase())) {
@@ -131,18 +147,6 @@ public class AntiServerCheck extends Module {
                     return;
                 }
             }
-        }
-
-        if (spoofBrand.get() && id.equals(BrandCustomPayload.ID.id())) {
-            if (dedupeBrand.get() && !brandSent.add(event.connection)) {
-                log("BLOCKED duplicate brand payload (would reveal a modified client)");
-                event.cancel();
-                return;
-            }
-
-            log("Brand spoofed: " + brand.get());
-            event.sendSilently(new CustomPayloadC2SPacket(new BrandCustomPayload(brand.get())));
-            event.cancel();
         }
     }
 
@@ -154,9 +158,18 @@ public class AntiServerCheck extends Module {
         if (packet instanceof CustomPayloadS2CPacket payload) {
             Identifier id = payload.payload().getId().id();
             if (logIncoming.get()) {
-                log("SERVER CHECK? incoming payload channel=" + id
+                String channel = id.toString().toLowerCase();
+                boolean probe = channel.contains("modapi") || channel.contains("badlion")
+                    || channel.contains("fabric") || channel.contains("forge")
+                    || channel.contains("meteor") || channel.contains("vv:");
+                log((probe ? "MOD/CLIENT PROBE! " : "SERVER PAYLOAD ") + "channel=" + id
                     + " type=" + payload.payload().getClass().getSimpleName()
                     + " data=" + payload.payload());
+            }
+            // Never let a mod-API probe reach any handler that might answer it.
+            if (id.toString().toLowerCase().contains("modapi")) {
+                event.cancel();
+                log("Cancelled client-identification probe " + id);
             }
             return;
         }
