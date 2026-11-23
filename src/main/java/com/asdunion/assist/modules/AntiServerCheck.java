@@ -11,6 +11,7 @@ import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.network.ClientConnection;
 import net.minecraft.network.packet.BrandCustomPayload;
+import net.minecraft.network.packet.CustomPayload;
 import net.minecraft.network.packet.Packet;
 import net.minecraft.network.packet.c2s.common.CustomPayloadC2SPacket;
 import net.minecraft.network.packet.s2c.common.CustomPayloadS2CPacket;
@@ -64,7 +65,7 @@ public class AntiServerCheck extends Module {
     private final Setting<List<String>> blockedKeywords = sgGeneral.add(new StringListSetting.Builder()
         .name("blocked-channels")
         .description("Outgoing channels containing any of these keywords are blocked.")
-        .defaultValue("fabric", "forge", "meteor", "baritone", "minecraft:register", "c:register", "c:version")
+        .defaultValue("fabric", "forge", "meteor", "baritone", "c:register", "c:version")
         .visible(blockChannels::get)
         .build()
     );
@@ -123,6 +124,21 @@ public class AntiServerCheck extends Module {
                 + " data=" + payload.payload());
         }
 
+        // A vanilla client sends minecraft:register. Dropping it entirely is a
+        // mismatch, so rebuild it with only the channels a vanilla client would
+        // register (i.e. none of the Fabric/Meteor ones).
+        if (id.equals(Identifier.of("minecraft", "register"))) {
+            CustomPayload clean = sanitizedRegister(payload.payload());
+            if (clean != null) {
+                log("Register payload sanitized (mod channels removed)");
+                event.sendSilently(new CustomPayloadC2SPacket(clean));
+            } else {
+                log("Register payload blocked (could not rebuild)");
+            }
+            event.cancel();
+            return;
+        }
+
         // Brand must be handled BEFORE channel blocking: a vanilla client always
         // sends one, so dropping it is itself a detection signal.
         if (id.equals(BrandCustomPayload.ID.id())) {
@@ -148,6 +164,43 @@ public class AntiServerCheck extends Module {
                 }
             }
         }
+    }
+
+    /** Rebuild a registration payload with only non-modded channels. */
+    private CustomPayload sanitizedRegister(CustomPayload original) {
+        try {
+            Class<?> clazz = original.getClass();
+            Object id = null;
+            java.util.List<?> channels = null;
+            for (java.lang.reflect.Field f : clazz.getDeclaredFields()) {
+                f.setAccessible(true);
+                Object value = f.get(original);
+                if (value instanceof java.util.List<?> list) channels = list;
+                else if (value != null && id == null && value.getClass().getName().contains("Identifier")) id = value;
+            }
+            if (id == null || channels == null) return null;
+
+            java.util.List<Object> clean = new java.util.ArrayList<>();
+            for (Object channel : channels) {
+                String name = String.valueOf(channel);
+                boolean modded = false;
+                for (String keyword : blockedKeywords.get()) {
+                    if (name.toLowerCase().contains(keyword.toLowerCase())) { modded = true; break; }
+                }
+                if (!modded) clean.add(channel);
+            }
+
+            for (java.lang.reflect.Constructor<?> ctor : clazz.getConstructors()) {
+                if (ctor.getParameterCount() != 2) continue;
+                Object[] args = { id, clean };
+                try {
+                    return (CustomPayload) ctor.newInstance(args);
+                } catch (ReflectiveOperationException ignored) { }
+            }
+        } catch (ReflectiveOperationException e) {
+            log("Register sanitize failed: " + e);
+        }
+        return null;
     }
 
     @EventHandler
