@@ -526,7 +526,7 @@ public class Mace extends Module {
 
     /** Called once when one of our own pearls appears in the world. */
     private void onPearlThrown(EnderPearlEntity pearl) {
-        Entity target = findPearlTarget();
+        Entity target = findPearlTarget(pearl);
         if (target == null) {
             warning("No target in view when the pearl was thrown.");
             return;
@@ -822,32 +822,64 @@ public class Mace extends Module {
         return findTarget(targetRange.get(), targetAngle.get(), false);
     }
 
-    /** Entity on the exact look ray, at any range. No wide cone or player priority. */
+    /** The exact KillAura targeter result (what we are actually aiming at). */
     private Entity findPearlTarget() {
+        Entity looked = findTarget();
+        if (looked != null) return looked;
+        return lookTarget != null && lookTarget.isAlive() ? lookTarget : null;
+    }
+
+    /**
+     * Use the KillAura targeter, then cross-check against the pearl's real
+     * flight path: of all valid entities, pick the one the pearl actually
+     * flies toward. If the looked-at entity is also near that path, keep it.
+     */
+    private Entity findPearlTarget(EnderPearlEntity pearl) {
         if (mc.player == null || mc.world == null) return null;
 
-        Vec3d start = mc.player.getCameraPosVec(1.0f);
-        Vec3d look = mc.player.getRotationVec(1.0f);
-        Vec3d end = start.add(look.multiply(256.0));
-        Box area = mc.player.getBoundingBox().stretch(look.multiply(256.0)).expand(8.0);
+        Entity looked = findTarget();
+
+        Vec3d pos = pearl.getEntityPos();
+        Vec3d vel = pearl.getVelocity();
+        double drag = 0.99;
+        double gravity = 0.03;
+        java.util.List<Vec3d> path = new java.util.ArrayList<>();
+        for (int i = 0; i < 90; i++) {
+            vel = vel.multiply(drag).add(0, -gravity, 0);
+            pos = pos.add(vel);
+            path.add(pos);
+            if (pos.y < mc.player.getY() - 3) break;
+        }
 
         Entity best = null;
-        double bestScore = Double.POSITIVE_INFINITY;
-        for (Entity entity : mc.world.getOtherEntities(mc.player, area, e -> true)) {
+        double bestDist = Double.POSITIVE_INFINITY;
+        for (Entity entity : mc.world.getEntities()) {
             if (!isValidTarget(entity)) continue;
             Vec3d center = entity.getBoundingBox().getCenter();
-            Vec3d toEntity = center.subtract(start);
-            double along = toEntity.dotProduct(look);
-            if (along <= 0 || along > 256.0) continue;
-            double sideways = toEntity.subtract(look.multiply(along)).length();
-            double radius = Math.max(entity.getWidth(), entity.getHeight()) * 0.5 + 2.0;
-            if (sideways > radius) continue;
-            if (along < bestScore) {
-                bestScore = along;
+            double closest = Double.POSITIVE_INFINITY;
+            for (Vec3d point : path) {
+                double d = point.distanceTo(center);
+                if (d < closest) closest = d;
+            }
+            if (closest < bestDist) {
+                bestDist = closest;
                 best = entity;
             }
         }
-        return best != null ? best : (lookTarget != null && lookTarget.isAlive() ? lookTarget : null);
+
+        if (looked != null) {
+            Vec3d lookedCenter = looked.getBoundingBox().getCenter();
+            double lookedDist = Double.POSITIVE_INFINITY;
+            for (Vec3d point : path) {
+                double d = point.distanceTo(lookedCenter);
+                if (d < lookedDist) lookedDist = d;
+            }
+            // Prefer the entity we are looking at if its close to the path.
+            if (lookedDist <= bestDist + 4.0) return looked;
+        }
+
+        if (best != null && bestDist < 10.0) return best;
+        return looked;
     }
 
     private Entity findTarget(double range, double angleDegrees, boolean preferPlayers) {
