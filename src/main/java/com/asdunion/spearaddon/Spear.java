@@ -2,6 +2,7 @@ package com.asdunion.spearaddon;
 
 import com.asdunion.assist.AsdUnionsAssist;
 import meteordevelopment.meteorclient.events.entity.player.AttackEntityEvent;
+import meteordevelopment.meteorclient.events.entity.player.InteractItemEvent;
 import meteordevelopment.meteorclient.events.entity.player.DoAttackEvent;
 import meteordevelopment.meteorclient.events.meteor.KeyEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -25,6 +26,7 @@ import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.item.ItemStack;
+import net.minecraft.util.ActionResult;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.EntityHitResult;
@@ -64,6 +66,13 @@ public class Spear extends Module {
         .build()
     );
 
+    private final Setting<Boolean> rightClickSword = sgGeneral.add(new BoolSetting.Builder()
+        .name("right-click-sword-lunge")
+        .description("Right click while holding a sword to swap to your best Lunge spear and strike.")
+        .defaultValue(true)
+        .build()
+    );
+
     private final Setting<Boolean> autoAim = sgGeneral.add(new BoolSetting.Builder()
         .name("auto-aim")
         .description("On a missed click, silently rotate to the nearest target and attack it with the spear.")
@@ -96,6 +105,7 @@ public class Spear extends Module {
     private int prevSlot = -1;
     private int backTimer;
     private boolean awaitingBack;
+    private int rightClickCooldown;
 
     public Spear() {
         super(AsdUnionsAssist.CATEGORY, "spear",
@@ -105,6 +115,37 @@ public class Spear extends Module {
     @Override
     public void onDeactivate() {
         restoreOwnSlot();
+    }
+
+    /** Right click with a sword: perform the same lunge swap as the lunge key. */
+    @EventHandler
+    private void onInteractItem(InteractItemEvent event) {
+        if (!rightClickSword.get() || event.hand != Hand.MAIN_HAND) return;
+        if (rightClickCooldown > 0) return;
+        if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
+
+        ItemStack held = mc.player.getMainHandStack();
+        if (held.isEmpty() || !held.isIn(ItemTags.SWORDS)) return;
+
+        event.toReturn = ActionResult.SUCCESS;
+        rightClickCooldown = 5;
+
+        Entity target = null;
+        if (mc.crosshairTarget instanceof EntityHitResult hit && isValid(hit.getEntity())) {
+            target = hit.getEntity();
+        } else if (autoAim.get()) {
+            target = findTarget();
+        }
+
+        if (target != null) {
+            final Entity finalTarget = target;
+            Rotations.rotate(Rotations.getYaw(target), Rotations.getPitch(target, Target.Body), 100, () -> {
+                if (mc.player == null || mc.interactionManager == null || !finalTarget.isAlive()) return;
+                lungeStrike(finalTarget);
+            });
+        } else {
+            lungeStrike(null);
+        }
     }
 
     @EventHandler
@@ -136,6 +177,7 @@ public class Spear extends Module {
 
     @EventHandler
     private void onTick(TickEvent.Post event) {
+        if (rightClickCooldown > 0) rightClickCooldown--;
         if (mc.player == null || mc.interactionManager == null) {
             clearSwap();
             return;

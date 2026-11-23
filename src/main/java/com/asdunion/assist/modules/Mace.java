@@ -84,6 +84,13 @@ public class Mace extends Module {
         .build()
     );
 
+    private final Setting<Boolean> alwaysHit = sgGeneral.add(new BoolSetting.Builder()
+        .name("always-hit")
+        .description("While falling, a left click auto-aims with the KillAura targeter and hits the entity you are looking at.")
+        .defaultValue(true)
+        .build()
+    );
+
     private final Setting<Integer> swapBackDelay = sgGeneral.add(new IntSetting.Builder()
         .name("swap-back-delay")
         .description("Ticks to wait after the hit before returning to your original item.")
@@ -398,8 +405,10 @@ public class Mace extends Module {
      */
     @EventHandler(priority = EventPriority.HIGH)
     private void onDoAttack(DoAttackEvent event) {
-        if (!autoTarget.get()) return;
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
+        boolean falling = !mc.player.isOnGround()
+            && (mc.player.getVelocity().y < 0 || mc.player.fallDistance > slamThreshold.get());
+        if (!autoTarget.get() && !(alwaysHit.get() && falling)) return;
 
         if (mc.crosshairTarget instanceof EntityHitResult hit && isValidTarget(hit.getEntity())) return;
 

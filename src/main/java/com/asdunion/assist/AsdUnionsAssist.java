@@ -7,6 +7,7 @@ import com.asdunion.assist.modules.Mace;
 import com.asdunion.assist.modules.AntiServerCheck;
 import com.asdunion.assist.modules.PerfectWindchargeBoost;
 import com.asdunion.assist.modules.Sprint;
+import com.asdunion.spearaddon.Spear;
 import com.asdunion.assist.commands.LocateCommand;
 import meteordevelopment.meteorclient.addons.MeteorAddon;
 import meteordevelopment.meteorclient.commands.Commands;
@@ -20,6 +21,7 @@ public class AsdUnionsAssist extends MeteorAddon {
     public void onInitialize() {
         Modules.get().add(new AntiServerCheck());
         Modules.get().add(new Mace());
+        Modules.get().add(new Spear());
         Modules.get().add(new Sprint());
         Modules.get().add(new AutoLegitTotem());
         Modules.get().add(new FastXp());
