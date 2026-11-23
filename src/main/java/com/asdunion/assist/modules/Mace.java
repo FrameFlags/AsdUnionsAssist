@@ -635,66 +635,62 @@ public class Mace extends Module {
         double groundY = target.getEntityPos().y;
         Vec3d pos = pearlPositions.get(pearlPositions.size() - 1);
         Vec3d vel = pearlVelocities.get(pearlVelocities.size() - 1);
-        // Target-first: find when the pearl passes over the point above the
-        // target, then time the wind charge to arrive there at that tick.
-        double bestProximity = Double.POSITIVE_INFINITY;
-        int arrivalTick = -1;
-        Vec3d arrivalPos = null;
+        double horizontalSpeed = Math.hypot(vel.x, vel.z);
+        boolean verticalPearl = horizontalSpeed < 0.6 && vel.y > 0.4;
 
-        for (int t = 1; t <= 100; t++) {
-            vel = vel.multiply(drag).add(0, -gravity, 0);
-            pos = pos.add(vel);
-            if (pos.y < groundY) break;
-
-            double horizontal = Math.hypot(pos.x - aim.x, pos.z - aim.z);
-            double score = horizontal * 2.0 + Math.abs(pos.y - aim.y);
-            if (score < bestProximity) {
-                bestProximity = score;
-                arrivalTick = t;
-                arrivalPos = pos;
-            }
-        }
-        if (arrivalTick < 0) {
-            debug("abort: pearl never reaches target height");
-            return;
-        }
-        debug("pear over target at tick %d: pos=%s proximity=%.2f", arrivalTick, arrivalPos, bestProximity);
-
-        // Wind charge flies at constant speed 1.5 and inherits our movement.
-        // Choose a flight time that lands it on the aim point, then work out
-        // how long to wait before throwing so both arrive together.
-        Vec3d blastAim = aim.subtract(0, blastOffset.get(), 0);
-        double bestTimeError = Double.POSITIVE_INFINITY;
-        int flightTicks = 1;
         Vec3d shotDirection = null;
+        int flightTicks = 1;
+        double bestScore = Double.POSITIVE_INFINITY;
 
-        for (int m = 1; m <= 60; m++) {
-            Vec3d required = blastAim.subtract(windOrigin).subtract(inherited.multiply(m));
-            double error = Math.abs(required.length() - 1.5 * m);
-            if (error < bestTimeError) {
-                bestTimeError = error;
-                flightTicks = m;
-                shotDirection = required;
+        if (verticalPearl) {
+            // Straight-up pearl: throw immediately and meet it just above us.
+            debug("vertical pearl boost mode: throwing wind charge now");
+            Vec3d predicted = pos.add(vel.multiply(3.0));
+            Vec3d blastPoint = predicted.subtract(0, blastOffset.get(), 0);
+            for (int m = 1; m <= 12; m++) {
+                Vec3d required = blastPoint.subtract(windOrigin).subtract(inherited.multiply(m));
+                double error = Math.abs(required.length() - 1.5 * m);
+                if (error < bestScore) {
+                    bestScore = error;
+                    flightTicks = m;
+                    shotDirection = required;
+                }
+            }
+        } else {
+            // Throw on the next tick and hit the pearl at the earliest point
+            // the constant-speed wind charge can actually reach.
+            for (int t = 2; t <= 60; t++) {
+                vel = vel.multiply(drag).add(0, -gravity, 0);
+                pos = pos.add(vel);
+                if (pos.y < groundY) break;
+
+                int m = t - 1;
+                Vec3d blastPoint = pos.subtract(0, blastOffset.get() * 0.5, 0);
+                Vec3d required = blastPoint.subtract(windOrigin).subtract(inherited.multiply(m));
+                double reachError = Math.abs(required.length() - 1.5 * m);
+                double horizontalToAim = Math.hypot(pos.x - aim.x, pos.z - aim.z);
+                double score = reachError * 10.0 + horizontalToAim * 0.2 + t * 0.2;
+
+                if (score < bestScore) {
+                    bestScore = score;
+                    flightTicks = m;
+                    shotDirection = required;
+                }
             }
         }
+
         if (shotDirection == null || shotDirection.length() < 1.0E-6) {
             debug("abort: zero-length wind aim");
             return;
         }
-
-        int throwDelay = arrivalTick - flightTicks;
-        if (throwDelay < 0) {
-            debug("target too close: wind charge cannot arrive in time, throwing now");
-            throwDelay = 0;
-        }
-        debug("wind flight=%d ticks, throw delay=%d ticks, time error=%.2f",
-            flightTicks, throwDelay, bestTimeError);
+        debug("wind flight=%d ticks, intercept score=%.2f", flightTicks, bestScore);
 
         windYaw = (float) Math.toDegrees(Math.atan2(-shotDirection.x, shotDirection.z));
         windPitch = (float) -Math.toDegrees(Math.asin(
             Math.max(-1, Math.min(1, shotDirection.y / shotDirection.length()))));
         windPitch = Math.max(windPitch, maxWindUpwardPitch.get().floatValue());
 
+        int throwDelay = 0;
         debug("aim solved: yaw=%.2f pitch=%.2f (cap %.2f)", windYaw, windPitch,
             maxWindUpwardPitch.get());
         pendingWindShots.add(new float[] { windYaw, windPitch, throwDelay + 1 });
