@@ -157,7 +157,7 @@ public class Mace extends Module {
         .min(1)
         .max(12)
         .sliderRange(1, 8)
-        .visible(autoTarget::get)
+        .visible(() -> autoTarget.get() || alwaysHit.get())
         .build()
     );
 
@@ -168,7 +168,7 @@ public class Mace extends Module {
         .min(5)
         .max(180)
         .sliderRange(5, 180)
-        .visible(autoTarget::get)
+        .visible(() -> autoTarget.get() || alwaysHit.get())
         .build()
     );
 
@@ -179,7 +179,7 @@ public class Mace extends Module {
         .min(0)
         .max(1)
         .sliderRange(0, 1)
-        .visible(autoTarget::get)
+        .visible(() -> autoTarget.get() || alwaysHit.get())
         .build()
     );
 
@@ -187,7 +187,7 @@ public class Mace extends Module {
         .name("through-walls")
         .description("Allow auto-targeting entities hidden behind blocks.")
         .defaultValue(false)
-        .visible(autoTarget::get)
+        .visible(() -> autoTarget.get() || alwaysHit.get())
         .build()
     );
 
@@ -195,7 +195,7 @@ public class Mace extends Module {
         .name("target-priority")
         .description("How to choose between multiple candidates: closest to crosshair, closest distance, or weighted.")
         .defaultValue(TargetPriority.Direction)
-        .visible(autoTarget::get)
+        .visible(() -> autoTarget.get() || alwaysHit.get())
         .build()
     );
 
@@ -203,7 +203,7 @@ public class Mace extends Module {
         .name("rotation-mode")
         .description("Silent rotates the server-facing camera only; Client also turns your view; None does not rotate.")
         .defaultValue(RotationMode.Silent)
-        .visible(autoTarget::get)
+        .visible(() -> autoTarget.get() || alwaysHit.get())
         .build()
     );
 

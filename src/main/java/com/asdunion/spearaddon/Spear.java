@@ -126,7 +126,10 @@ public class Spear extends Module {
 
         ItemStack held = mc.player.getMainHandStack();
         if (held.isEmpty() || !held.isIn(ItemTags.SWORDS)) return;
+        if (findLungeSpearSlot() == -1) return; // nothing to swap to - leave vanilla use alone
 
+        // This trigger is explicitly a sword right click, so it intentionally
+        // works even when onlyWhenHoldingSpear is enabled.
         event.toReturn = ActionResult.SUCCESS;
         rightClickCooldown = 5;
 
@@ -140,7 +143,7 @@ public class Spear extends Module {
         if (target != null) {
             final Entity finalTarget = target;
             Rotations.rotate(Rotations.getYaw(target), Rotations.getPitch(target, Target.Body), 100, () -> {
-                if (mc.player == null || mc.interactionManager == null || !finalTarget.isAlive()) return;
+                if (!isActive() || mc.player == null || mc.interactionManager == null || !finalTarget.isAlive()) return;
                 lungeStrike(finalTarget);
             });
         } else {
@@ -204,7 +207,7 @@ public class Spear extends Module {
             event.cancel();
             final Entity finalTarget = target;
             Rotations.rotate(Rotations.getYaw(finalTarget), Rotations.getPitch(finalTarget, Target.Body), 100, () -> {
-                if (mc.player == null || mc.interactionManager == null || !finalTarget.isAlive()) return;
+                if (!isActive() || mc.player == null || mc.interactionManager == null || !finalTarget.isAlive()) return;
                 lungeStrike(finalTarget);
             });
         } else {
@@ -214,6 +217,7 @@ public class Spear extends Module {
     }
 
     private void lungeStrike(Entity target) {
+        if (awaitingBack) return;
         if (mc.player == null || mc.interactionManager == null) return;
 
         int slot = findLungeSpearSlot();
