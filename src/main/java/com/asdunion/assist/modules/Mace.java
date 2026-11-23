@@ -649,6 +649,7 @@ public class Mace extends Module {
 
         Vec3d shotDirection = null;
         int flightTicks = 1;
+        int throwDelay = 0;
         double bestScore = Double.POSITIVE_INFINITY;
 
         if (verticalPearl) {
@@ -666,26 +667,44 @@ public class Mace extends Module {
                 }
             }
         } else {
-            // Throw on the next tick and hit the pearl at the earliest point
-            // the constant-speed wind charge can actually reach.
-            for (int t = 2; t <= 60; t++) {
-                vel = vel.multiply(drag).add(0, -gravity, 0);
-                pos = pos.add(vel);
-                if (pos.y < groundY) break;
+            // Find the tick when the pearl passes directly above the target,
+            // then time the charge so it arrives there at the same tick.
+            double bestProximity = Double.POSITIVE_INFINITY;
+            int arrivalTick = -1;
+            Vec3d arrivalPos = null;
+            Vec3d simPos = pos;
+            Vec3d simVel = vel;
+            for (int t = 1; t <= 90; t++) {
+                simVel = simVel.multiply(drag).add(0, -gravity, 0);
+                simPos = simPos.add(simVel);
+                if (simPos.y < groundY) break;
 
-                int m = t - 1;
-                Vec3d blastPoint = pos.subtract(0, blastOffset.get() * 0.5, 0);
-                Vec3d required = blastPoint.subtract(windOrigin).subtract(inherited.multiply(m));
-                double reachError = Math.abs(required.length() - 1.5 * m);
-                double horizontalToAim = Math.hypot(pos.x - aim.x, pos.z - aim.z);
-                double score = reachError * 10.0 + horizontalToAim * 0.2 + t * 0.2;
+                double horizontal = Math.hypot(simPos.x - aim.x, simPos.z - aim.z);
+                double score = horizontal * 2.0 + Math.abs(simPos.y - aim.y);
+                if (score < bestProximity) {
+                    bestProximity = score;
+                    arrivalTick = t;
+                    arrivalPos = simPos;
+                }
+            }
+            if (arrivalTick < 0) {
+                debug("abort: pearl never reaches target height");
+                return;
+            }
+            debug("pearl over target at tick %d: pos=%s proximity=%.2f", arrivalTick, arrivalPos, bestProximity);
 
-                if (score < bestScore) {
-                    bestScore = score;
+            Vec3d blastAim = aim.subtract(0, blastOffset.get(), 0);
+            for (int m = 1; m <= 60; m++) {
+                Vec3d required = blastAim.subtract(windOrigin).subtract(inherited.multiply(m));
+                double error = Math.abs(required.length() - 1.5 * m);
+                if (error < bestScore) {
+                    bestScore = error;
                     flightTicks = m;
                     shotDirection = required;
                 }
             }
+            // Throw as late as possible while still arriving with the pearl.
+            throwDelay = Math.max(0, arrivalTick - flightTicks);
         }
 
         if (shotDirection == null || shotDirection.length() < 1.0E-6) {
@@ -699,7 +718,6 @@ public class Mace extends Module {
             Math.max(-1, Math.min(1, shotDirection.y / shotDirection.length()))));
         windPitch = Math.max(windPitch, maxWindUpwardPitch.get().floatValue());
 
-        int throwDelay = 0;
         debug("aim solved: yaw=%.2f pitch=%.2f (cap %.2f)", windYaw, windPitch,
             maxWindUpwardPitch.get());
         pendingWindShots.add(new float[] { windYaw, windPitch, throwDelay + 1 });
@@ -872,11 +890,16 @@ public class Mace extends Module {
             if (pos.y < mc.player.getY() - 3) break;
         }
 
+        Vec3d pearlStart = pearl.getEntityPos();
+        Vec3d pearlDirection = pearl.getVelocity().normalize();
+
         Entity best = null;
         double bestDist = Double.POSITIVE_INFINITY;
         for (Entity entity : mc.world.getEntities()) {
             if (!isValidTarget(entity)) continue;
             Vec3d center = entity.getBoundingBox().getCenter();
+            // Only consider targets in front of the pearl's flight direction.
+            if (center.subtract(pearlStart).dotProduct(pearlDirection) <= 0) continue;
             double closest = Double.POSITIVE_INFINITY;
             for (Vec3d point : path) {
                 double d = point.distanceTo(center);
