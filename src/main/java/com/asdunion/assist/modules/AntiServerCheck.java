@@ -84,14 +84,8 @@ public class AntiServerCheck extends Module {
         .build()
     );
 
-    private final Setting<Boolean> logAllPackets = sgGeneral.add(new BoolSetting.Builder()
-        .name("log-all-packets")
-        .description("Also log every other packet class. Very noisy, use briefly to inspect a check.")
-        .defaultValue(false)
-        .build()
-    );
-
     private final Set<ClientConnection> brandSent = Collections.newSetFromMap(new WeakHashMap<>());
+    private boolean running;
 
     public AntiServerCheck() {
         super(AsdUnionsAssist.CATEGORY, "anti-server-check",
@@ -100,7 +94,13 @@ public class AntiServerCheck extends Module {
     }
 
     @Override
+    public void onActivate() {
+        running = true;
+    }
+
+    @Override
     public void onDeactivate() {
+        running = false;
         brandSent.clear();
     }
 
@@ -110,13 +110,10 @@ public class AntiServerCheck extends Module {
 
     @EventHandler
     private void onPacketSend(PacketEvent.Send event) {
-        if (!isActive()) return;
+        if (!running || !isActive()) return;
         Packet<?> packet = event.packet;
 
-        if (!(packet instanceof CustomPayloadC2SPacket payload)) {
-            if (logAllPackets.get()) log("C2S " + packet.getClass().getSimpleName());
-            return;
-        }
+        if (!(packet instanceof CustomPayloadC2SPacket payload)) return;
 
         Identifier id = payload.payload().getId().id();
         if (logOutgoing.get()) {
@@ -205,7 +202,7 @@ public class AntiServerCheck extends Module {
 
     @EventHandler
     private void onPacketReceive(PacketEvent.Receive event) {
-        if (!isActive()) return;
+        if (!running || !isActive()) return;
         Packet<?> packet = event.packet;
 
         if (packet instanceof CustomPayloadS2CPacket payload) {
@@ -232,6 +229,5 @@ public class AntiServerCheck extends Module {
             return;
         }
 
-        if (logAllPackets.get()) log("S2C " + packet.getClass().getSimpleName());
     }
 }
