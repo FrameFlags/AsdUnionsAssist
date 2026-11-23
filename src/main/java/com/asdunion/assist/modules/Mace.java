@@ -783,13 +783,23 @@ public class Mace extends Module {
         }
     }
 
-    /** Silent rotation: only the server sees the look packet, the player view is untouched. */
+    /** Set the rotation for the item use, then restore it immediately. */
     private void throwWindCharge(float yaw, float pitch) {
         if (mc.player == null || mc.player.networkHandler == null) return;
         debug("wind throw using yaw=%.2f pitch=%.2f", yaw, pitch);
+
+        float oldYaw = mc.player.getYaw();
+        float oldPitch = mc.player.getPitch();
+        mc.player.setYaw(yaw);
+        mc.player.setPitch(pitch);
         mc.player.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(
             yaw, pitch, mc.player.isOnGround(), mc.player.horizontalCollision));
+
         throwHotbarItem(Items.WIND_CHARGE);
+
+        // Restore the view so the player is not left looking somewhere else.
+        mc.player.setYaw(oldYaw);
+        mc.player.setPitch(oldPitch);
     }
 
     private void throwHotbarItem(Item item) {
