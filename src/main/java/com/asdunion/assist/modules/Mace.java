@@ -840,14 +840,14 @@ public class Mace extends Module {
             double along = toEntity.dotProduct(look);
             if (along <= 0 || along > 256.0) continue;
             double sideways = toEntity.subtract(look.multiply(along)).length();
-            double radius = Math.max(entity.getWidth(), entity.getHeight()) * 0.5 + 1.0;
+            double radius = Math.max(entity.getWidth(), entity.getHeight()) * 0.5 + 2.0;
             if (sideways > radius) continue;
             if (along < bestScore) {
                 bestScore = along;
                 best = entity;
             }
         }
-        return best;
+        return best != null ? best : (lookTarget != null && lookTarget.isAlive() ? lookTarget : null);
     }
 
     private Entity findTarget(double range, double angleDegrees, boolean preferPlayers) {
