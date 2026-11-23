@@ -566,10 +566,16 @@ public class Mace extends Module {
             return;
         }
 
-        pearlPositions.add(observedPearl.getEntityPos());
-        pearlVelocities.add(observedPearl.getVelocity());
+        Vec3d currentPos = observedPearl.getEntityPos();
+        Vec3d currentVel = observedPearl.getVelocity();
+        // Detection and the first tick can report the same state. Storing it
+        // twice drags the fitted gravity down to ~0.02 and aims far too high.
+        if (pearlPositions.isEmpty() || !pearlPositions.get(pearlPositions.size() - 1).equals(currentPos)) {
+            pearlPositions.add(currentPos);
+            pearlVelocities.add(currentVel);
+        }
 
-        debug("sample: pos=%s vel=%s remaining=%d", observedPearl.getEntityPos(),
+        debug("sample: pos=%s vel=%s remaining=%d", currentPos,
             observedPearl.getVelocity(), observeTicksLeft - 1);
         if (--observeTicksLeft > 0) return;
         finishPearlObservation();
@@ -616,7 +622,7 @@ public class Mace extends Module {
             gravityPairs++;
         }
         double gravity = gravityPairs > 0 ? gravitySum / gravityPairs : 0.03;
-        if (Math.abs(gravity - 0.03) < 0.005) gravity = 0.03;
+        if (Math.abs(gravity - 0.03) < 0.01) gravity = 0.03;
         gravity = Math.max(0.0, Math.min(0.2, gravity));
         debug("fitted from %d samples: drag=%.5f gravity=%.5f", pearlVelocities.size(), drag, gravity);
 
