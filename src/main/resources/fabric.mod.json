@@ -12,6 +12,7 @@
   },
   "license": "MIT",
   "environment": "client",
+  "mixins": ["asdunions-assist.mixins.json"],
   "entrypoints": {
     "meteor": [
       "com.asdunion.assist.AsdUnionsAssist",
