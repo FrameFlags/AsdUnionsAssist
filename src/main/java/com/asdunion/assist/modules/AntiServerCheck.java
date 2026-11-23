@@ -64,7 +64,7 @@ public class AntiServerCheck extends Module {
     private final Setting<List<String>> blockedKeywords = sgGeneral.add(new StringListSetting.Builder()
         .name("blocked-channels")
         .description("Outgoing channels containing any of these keywords are blocked.")
-        .defaultValue("fabric", "forge", "meteor", "baritone", "minecraft:register")
+        .defaultValue("fabric", "forge", "meteor", "baritone", "minecraft:register", "c:register", "c:version")
         .visible(blockChannels::get)
         .build()
     );
