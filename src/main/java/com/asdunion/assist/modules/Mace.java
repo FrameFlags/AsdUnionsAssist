@@ -822,12 +822,32 @@ public class Mace extends Module {
         return findTarget(targetRange.get(), targetAngle.get(), false);
     }
 
-    /** Only the entity actually under the crosshair - never a wide auto-target search. */
+    /** Entity on the exact look ray, at any range. No wide cone or player priority. */
     private Entity findPearlTarget() {
-        if (mc.crosshairTarget instanceof EntityHitResult hit && isValidTarget(hit.getEntity())) {
-            return hit.getEntity();
+        if (mc.player == null || mc.world == null) return null;
+
+        Vec3d start = mc.player.getCameraPosVec(1.0f);
+        Vec3d look = mc.player.getRotationVec(1.0f);
+        Vec3d end = start.add(look.multiply(256.0));
+        Box area = mc.player.getBoundingBox().stretch(look.multiply(256.0)).expand(8.0);
+
+        Entity best = null;
+        double bestScore = Double.POSITIVE_INFINITY;
+        for (Entity entity : mc.world.getOtherEntities(mc.player, area, e -> true)) {
+            if (!isValidTarget(entity)) continue;
+            Vec3d center = entity.getBoundingBox().getCenter();
+            Vec3d toEntity = center.subtract(start);
+            double along = toEntity.dotProduct(look);
+            if (along <= 0 || along > 256.0) continue;
+            double sideways = toEntity.subtract(look.multiply(along)).length();
+            double radius = Math.max(entity.getWidth(), entity.getHeight()) * 0.5 + 1.0;
+            if (sideways > radius) continue;
+            if (along < bestScore) {
+                bestScore = along;
+                best = entity;
+            }
         }
-        return lookTarget != null && lookTarget.isAlive() ? lookTarget : null;
+        return best;
     }
 
     private Entity findTarget(double range, double angleDegrees, boolean preferPlayers) {
@@ -910,10 +930,10 @@ public class Mace extends Module {
         if (strafeTicks > 0) strafeTicks--;
 
         // Remember exactly what the player is aiming at, every tick.
-        if (mc.crosshairTarget instanceof EntityHitResult crosshair && isValidTarget(crosshair.getEntity())) {
-            lookTarget = crosshair.getEntity();
-        } else if (lookTarget != null && !lookTarget.isAlive()) {
-            lookTarget = null;
+        if (isActive() && mc.player != null) {
+            Entity seen = findPearlTarget();
+            if (seen != null) lookTarget = seen;
+            else if (lookTarget != null && !lookTarget.isAlive()) lookTarget = null;
         }
 
         detectPearlThrow();
