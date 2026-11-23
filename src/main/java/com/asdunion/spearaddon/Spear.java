@@ -1,6 +1,7 @@
 package com.asdunion.spearaddon;
 
 import com.asdunion.assist.AsdUnionsAssist;
+import meteordevelopment.meteorclient.MeteorClient;
 import meteordevelopment.meteorclient.events.entity.player.AttackEntityEvent;
 import meteordevelopment.meteorclient.events.entity.player.InteractItemEvent;
 import meteordevelopment.meteorclient.events.entity.player.DoAttackEvent;
@@ -66,6 +67,20 @@ public class Spear extends Module {
         .build()
     );
 
+    private final Setting<Boolean> swapOnAttack = sgGeneral.add(new BoolSetting.Builder()
+        .name("swap-on-attack")
+        .description("Swap to a spear on normal attacks. Off by default so mace hits stay mace hits.")
+        .defaultValue(false)
+        .build()
+    );
+
+    private final Setting<Boolean> spearDebug = sgGeneral.add(new BoolSetting.Builder()
+        .name("spear-debug-log")
+        .description("Log right-click lunge decisions to latest.log.")
+        .defaultValue(true)
+        .build()
+    );
+
     private final Setting<Boolean> rightClickSword = sgGeneral.add(new BoolSetting.Builder()
         .name("right-click-sword-lunge")
         .description("Right click while holding a sword to swap to your best Lunge spear and strike.")
@@ -107,6 +122,11 @@ public class Spear extends Module {
     private boolean awaitingBack;
     private int rightClickCooldown;
 
+    private void debug(String format, Object... args) {
+        if (!spearDebug.get()) return;
+        MeteorClient.LOG.info("[SpearLunge] " + String.format(format, args));
+    }
+
     public Spear() {
         super(AsdUnionsAssist.CATEGORY, "spear",
             "Swaps to the best Lunge spear on attack, with missed-click auto aim and a lunge keybind.");
@@ -120,13 +140,18 @@ public class Spear extends Module {
     /** Right click with a sword: perform the same lunge swap as the lunge key. */
     @EventHandler
     private void onInteractItem(InteractItemEvent event) {
+        if (!isActive()) return;
         if (!rightClickSword.get() || event.hand != Hand.MAIN_HAND) return;
         if (rightClickCooldown > 0) return;
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
 
         ItemStack held = mc.player.getMainHandStack();
+        debug("right click: active=%s held=%s isSword=%s cooldown=%d",
+            isActive(), held.getItem().getName().getString(), held.isIn(ItemTags.SWORDS), rightClickCooldown);
         if (held.isEmpty() || !held.isIn(ItemTags.SWORDS)) return;
-        if (findLungeSpearSlot() == -1) return; // nothing to swap to - leave vanilla use alone
+        int lungeSlot = findLungeSpearSlot();
+        debug("lunge spear slot=%d", lungeSlot);
+        if (lungeSlot == -1) return; // nothing to swap to - leave vanilla use alone
 
         // This trigger is explicitly a sword right click, so it intentionally
         // works even when onlyWhenHoldingSpear is enabled.
@@ -153,6 +178,7 @@ public class Spear extends Module {
 
     @EventHandler
     private void onAttackEntity(AttackEntityEvent event) {
+        if (!swapOnAttack.get()) return;
         if (!allowed()) return;
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
         if (!isValid(event.entity)) return;
@@ -161,7 +187,7 @@ public class Spear extends Module {
 
     @EventHandler
     private void onDoAttack(DoAttackEvent event) {
-        if (!autoAim.get() || !allowed()) return;
+        if (!swapOnAttack.get() || !autoAim.get() || !allowed()) return;
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
         if (mc.crosshairTarget instanceof EntityHitResult hit && isValid(hit.getEntity())) return;
 
@@ -221,6 +247,8 @@ public class Spear extends Module {
         if (mc.player == null || mc.interactionManager == null) return;
 
         int slot = findLungeSpearSlot();
+        debug("lungeStrike: target=%s slot=%d awaitingBack=%s",
+            target == null ? "none" : target.getName().getString(), slot, awaitingBack);
         if (slot == -1) return;
 
         if (slot != mc.player.getInventory().getSelectedSlot()) {
