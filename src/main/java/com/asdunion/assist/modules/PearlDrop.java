@@ -739,5 +739,8 @@ public class PearlDrop extends Module {
             SpawnGroup group = type.getSpawnGroup();
             if (type == EntityType.PLAYER || group == SpawnGroup.CREATURE || group == SpawnGroup.MONSTER) {
                 types.add(type);
-            
+            }
+        }
+        return types;
+    }
 }
