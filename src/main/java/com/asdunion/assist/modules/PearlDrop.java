@@ -83,7 +83,6 @@ public class PearlDrop extends Module {
         .min(1)
         .max(12)
         .sliderRange(1, 8)
-        .visible(() -> autoTarget.get() || alwaysHit.get())
         .build()
     );
 
@@ -94,7 +93,6 @@ public class PearlDrop extends Module {
         .min(5)
         .max(180)
         .sliderRange(5, 180)
-        .visible(() -> autoTarget.get() || alwaysHit.get())
         .build()
     );
 
@@ -105,7 +103,6 @@ public class PearlDrop extends Module {
         .min(0)
         .max(1)
         .sliderRange(0, 1)
-        .visible(() -> autoTarget.get() || alwaysHit.get())
         .build()
     );
 
@@ -113,7 +110,6 @@ public class PearlDrop extends Module {
         .name("through-walls")
         .description("Allow auto-targeting entities hidden behind blocks.")
         .defaultValue(false)
-        .visible(() -> autoTarget.get() || alwaysHit.get())
         .build()
     );
 
@@ -121,7 +117,6 @@ public class PearlDrop extends Module {
         .name("target-priority")
         .description("How to choose between multiple candidates: closest to crosshair, closest distance, or weighted.")
         .defaultValue(TargetPriority.Direction)
-        .visible(() -> autoTarget.get() || alwaysHit.get())
         .build()
     );
 
@@ -609,6 +604,10 @@ public class PearlDrop extends Module {
         debug("waiting for wind entity spawn");
     }
 
+
+    private Entity findTarget() {
+        return findTarget(targetRange.get(), targetAngle.get(), false);
+    }
 
     /** The exact KillAura targeter result (what we are actually aiming at). */
     private Entity findPearlTarget() {

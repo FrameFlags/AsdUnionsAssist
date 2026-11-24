@@ -4,6 +4,8 @@ import com.asdunion.assist.modules.AutoLegitTotem;
 import com.asdunion.assist.modules.FastXp;
 import com.asdunion.assist.modules.LocatorPlayerCoordinateCalculator;
 import com.asdunion.assist.modules.Mace;
+import com.asdunion.assist.modules.PearlDrop;
+import com.asdunion.assist.modules.AutoCart;
 import com.asdunion.assist.modules.AntiServerCheck;
 import com.asdunion.assist.modules.PerfectWindchargeBoost;
 import com.asdunion.assist.modules.Sprint;
