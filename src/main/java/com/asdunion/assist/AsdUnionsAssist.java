@@ -20,6 +20,8 @@ public class AsdUnionsAssist extends MeteorAddon {
     public void onInitialize() {
         Modules.get().add(new AntiServerCheck());
         Modules.get().add(new Mace());
+        Modules.get().add(new PearlDrop());
+        Modules.get().add(new AutoCart());
         Modules.get().add(new Sprint());
         Modules.get().add(new AutoLegitTotem());
         Modules.get().add(new FastXp());
