@@ -314,7 +314,7 @@ public class Mace extends Module {
         // packet, so the server already has the angles when we attack.
         Runnable attack = () -> {
             if (!isActive() || mc.player == null || mc.interactionManager == null) return;
-            if (!target.isAlive()) return;
+            if (!target.isAlive() || target.distanceTo(mc.player) > targetRange.get() + 1.0) return;
 
             performSwap(target);
             mc.interactionManager.attackEntity(mc.player, target);
@@ -322,11 +322,11 @@ public class Mace extends Module {
         };
 
         switch (rotationMode.get()) {
-            case Silent -> Rotations.rotate(yaw, pitch, 100, attack);
+            case Silent -> Rotations.rotate(yaw, pitch, 100, true, attack);
             case Client -> {
                 mc.player.setYaw((float) yaw);
                 mc.player.setPitch((float) pitch);
-                Rotations.rotate(yaw, pitch, 100, attack);
+                Rotations.rotate(yaw, pitch, 100, true, attack);
             }
             case None -> attack.run();
         }
@@ -352,7 +352,7 @@ public class Mace extends Module {
     private void onPlayerMove(PlayerMoveEvent event) {
         if (!strafe.get() || strafeTicks <= 0 || mc.player == null || event.movement == null) return;
 
-        float diff = (float) Math.toRadians(mc.player.getYaw() - strafeYaw);
+        float diff = (float) Math.toRadians(MathHelper.wrapDegrees(mc.player.getYaw() - strafeYaw));
 
         var input = mc.player.input.playerInput;
         float forward = (input.forward() ? 1 : 0) - (input.backward() ? 1 : 0);
@@ -589,11 +589,11 @@ public class Mace extends Module {
         };
 
         switch (rotationMode.get()) {
-            case Silent -> Rotations.rotate(yaw, pitch, 100, attack);
+            case Silent -> Rotations.rotate(yaw, pitch, 100, true, attack);
             case Client -> {
                 mc.player.setYaw((float) yaw);
                 mc.player.setPitch((float) pitch);
-                Rotations.rotate(yaw, pitch, 100, attack);
+                Rotations.rotate(yaw, pitch, 100, true, attack);
             }
             case None -> attack.run();
         }
