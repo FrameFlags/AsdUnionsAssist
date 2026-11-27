@@ -352,6 +352,7 @@ public class Mace extends Module {
     private int strafeTicks;
     private Entity slamTarget;
     private boolean slamStruck;
+    private float lastFallDistance;
 
     public Mace() {
         super(AsdUnionsAssist.CATEGORY, "mace",
@@ -448,6 +449,14 @@ public class Mace extends Module {
 
     /** Lock the current look target and slam it as soon as fall height is reached. */
     private void updateAutoSlam() {
+        float fall = mc.player.fallDistance;
+        float fallDrop = lastFallDistance - fall;
+        lastFallDistance = fall;
+        // A wind charge blast (or any fall reset) re-arms the slam: the player
+        // can be launched back up and fall toward the same target again.
+        if (fallDrop > 1.0f) slamStruck = false;
+        if (mc.player.getVelocity().y > 0.5) slamStruck = false;
+
         if (!slamOnHeight.get() || !isActive()) return;
         if (doublePopPhase != DoublePopPhase.IDLE) return;
         if (mc.player.isOnGround()) slamStruck = false;
@@ -727,7 +736,9 @@ public class Mace extends Module {
     // ── Swap lifecycle ────────────────────────────────────────────────────────
 
     private void performSwap(Entity target) {
-        if (awaitingBack || mc.player == null) return;
+        if (mc.player == null) return;
+        // A pending swap-back must never swallow the next hit's breach swap.
+        if (awaitingBack) restoreOwnSlot();
 
         boolean slam = canSmash();
         int slot = findMaceSlot(slam);
