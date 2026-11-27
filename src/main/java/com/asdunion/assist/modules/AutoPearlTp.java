@@ -5,10 +5,12 @@ import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.DoubleSetting;
 import meteordevelopment.meteorclient.settings.IntSetting;
+import meteordevelopment.meteorclient.settings.KeybindSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
+import meteordevelopment.meteorclient.utils.misc.Keybind;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.util.math.Vec3d;
@@ -24,6 +26,13 @@ import java.util.Set;
  */
 public class AutoPearlTp extends Module {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
+
+    private final Setting<Keybind> keybind = sgGeneral.add(new KeybindSetting.Builder()
+        .name("keybind")
+        .description("Arm the trigger. It turns itself off after the next teleport.")
+        .defaultValue(Keybind.none())
+        .build()
+    );
 
     private final Setting<Double> height = sgGeneral.add(new DoubleSetting.Builder()
         .name("height-above")
@@ -65,6 +74,7 @@ public class AutoPearlTp extends Module {
     private final Map<Integer, Double> lastY = new HashMap<>();
     private final Set<Integer> seen = new HashSet<>();
     private int cooldownTicks;
+    private boolean keyWasPressed;
 
     public AutoPearlTp() {
         super(AsdUnionsAssist.CATEGORY, "auto-pearl-tp",
@@ -83,9 +93,15 @@ public class AutoPearlTp extends Module {
         if (mc.player == null || mc.world == null) return;
         if (cooldownTicks > 0) cooldownTicks--;
 
-        // Only assist an active Mace setup - never fire on its own.
-        Module mace = Modules.get().get(Mace.class);
-        if (mace == null || !mace.isActive()) {
+        // Keybind arms a single shot. Pressing again re-arms it.
+        boolean pressed = keybind.get().isPressed();
+        if (pressed && !keyWasPressed && !isActive()) toggle();
+        keyWasPressed = pressed;
+        if (!isActive()) return;
+
+        // Master enable lives in the Mace module.
+        Mace mace = Modules.get().get(Mace.class);
+        if (mace == null || !mace.isActive() || !mace.isAutoPearlTpEnabled()) {
             trackPlayers();
             return;
         }
@@ -113,6 +129,7 @@ public class AutoPearlTp extends Module {
             trackPlayers();
             PearlTp.trigger();
             cooldownTicks = cooldown.get();
+            toggle(); // one-shot: disarm after firing
             return;
         }
 

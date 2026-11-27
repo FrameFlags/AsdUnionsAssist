@@ -202,6 +202,13 @@ public class Mace extends Module {
         .build()
     );
 
+    private final Setting<Boolean> autoPearlTp = sgTargeting.add(new BoolSetting.Builder()
+        .name("auto-pearl-tp")
+        .description("Allow the Auto Pearl TP trigger to teleport you up when a player appears above you.")
+        .defaultValue(false)
+        .build()
+    );
+
     private final Setting<Boolean> slamOnHeight = sgTargeting.add(new BoolSetting.Builder()
         .name("slam-on-height")
         .description("Do not aim on click. Lock the KillAura look target and slam it when fall height is reached; clicks only swap.")
@@ -286,6 +293,10 @@ public class Mace extends Module {
     public Mace() {
         super(AsdUnionsAssist.CATEGORY, "mace",
             "Attribute-swaps to your best mace on attack and auto-targets missed clicks with a perfect rotation.");
+    }
+
+    public boolean isAutoPearlTpEnabled() {
+        return autoPearlTp.get();
     }
 
     @Override
