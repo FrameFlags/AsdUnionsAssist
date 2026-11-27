@@ -83,6 +83,13 @@ public class Spear extends Module {
         .build()
     );
 
+    private final Setting<Boolean> neglectLungeHunger = sgGeneral.add(new BoolSetting.Builder()
+        .name("neglect-lunge-hunger")
+        .description("Suppress the hunger/exhaustion cost of a Lunge jab. Works for real in singleplayer/LAN (integrated server); on a remote server only the local hunger bar is hidden - the server still consumes food.")
+        .defaultValue(true)
+        .build()
+    );
+
     private final Setting<Boolean> spearDebug = sgGeneral.add(new BoolSetting.Builder()
         .name("spear-debug-log")
         .description("Log right-click lunge decisions to latest.log.")
@@ -202,6 +209,10 @@ public class Spear extends Module {
 
     @EventHandler
     private void onTick(TickEvent.Post event) {
+        if (mc.player != null && neglectLungeHunger.get() && LungeHungerState.isSuppressed()) {
+            mc.player.getHungerManager().setFoodLevel(20);
+            mc.player.getHungerManager().setSaturationLevel(5.0f);
+        }
         if (rightClickCooldown > 0) rightClickCooldown--;
         if (mc.player == null || mc.interactionManager == null) {
             clearSwap();
@@ -308,6 +319,7 @@ public class Spear extends Module {
                 yaw, pitch, mc.player.isOnGround(), mc.player.horizontalCollision));
 
             InvUtils.swap(spearSlot, false);
+            if (neglectLungeHunger.get()) LungeHungerState.arm(150);
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
 
