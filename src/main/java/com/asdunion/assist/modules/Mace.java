@@ -199,6 +199,13 @@ public class Mace extends Module {
         .build()
     );
 
+    private final Setting<Boolean> slamOnHeight = sgTargeting.add(new BoolSetting.Builder()
+        .name("slam-on-height")
+        .description("Do not aim on click. Lock the KillAura look target and slam it when fall height is reached; clicks only swap.")
+        .defaultValue(true)
+        .build()
+    );
+
     private final Setting<RotationMode> rotationMode = sgTargeting.add(new EnumSetting.Builder<RotationMode>()
         .name("rotation-mode")
         .description("Silent rotates the server-facing camera only; Client also turns your view; None does not rotate.")
@@ -263,6 +270,8 @@ public class Mace extends Module {
 
     private float strafeYaw;
     private int strafeTicks;
+    private Entity slamTarget;
+    private boolean slamStruck;
 
     public Mace() {
         super(AsdUnionsAssist.CATEGORY, "mace",
@@ -295,6 +304,11 @@ public class Mace extends Module {
     @EventHandler(priority = EventPriority.HIGH)
     private void onDoAttack(DoAttackEvent event) {
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
+
+        // Click only swaps (Breach on ground). Aiming and the slam hit are
+        // performed by updateAutoSlam() once we are high enough to fall.
+        if (slamOnHeight.get()) return;
+
         boolean falling = !mc.player.isOnGround()
             && (mc.player.getVelocity().y < 0 || mc.player.fallDistance > slamThreshold.get());
         if (!autoTarget.get() && !(alwaysHit.get() && falling)) return;
@@ -343,6 +357,26 @@ public class Mace extends Module {
             elytraAttackConfirmed = true;
         }
         performSwap(target);
+    }
+
+    /** Lock the current look target and slam it as soon as fall height is reached. */
+    private void updateAutoSlam() {
+        if (!slamOnHeight.get() || !isActive()) return;
+        if (mc.player.isOnGround()) {
+            slamStruck = false;
+            slamTarget = null;
+            return;
+        }
+        if (slamStruck || mc.player.isGliding() || mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING)) return;
+        if (elytraMacing.get() && elytraState != ElytraState.Idle) return;
+
+        Entity target = findTarget();
+        if (target == null || !target.isAlive()) return;
+        slamTarget = target;
+
+        if (!canSmash()) return;
+        slamStruck = true;
+        strikeTarget(target);
     }
 
     /**
@@ -490,7 +524,8 @@ public class Mace extends Module {
 
         if (strafeTicks > 0) strafeTicks--;
 
-        updateElytraMacing();        updateElytraMacing();
+        updateElytraMacing();
+        updateAutoSlam();
 
         if (landingGrace > 0) landingGrace--;
 
