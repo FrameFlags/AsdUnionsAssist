@@ -595,12 +595,17 @@ public class Mace extends Module {
         if (doublePopPhase != DoublePopPhase.IDLE || doublePopCooldownTicks > 0) return;
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
         if (!doublePopEnabled.get()) return;
-        if (mc.player.isOnGround() || mc.player.isGliding() || mc.player.getVelocity().y >= 0) return;
+        // Only arm once the fall is actually a slam fall. Otherwise the module
+        // grabs the spear the moment you leave the ground and ruins the setup.
+        if (mc.player.isOnGround() || mc.player.isGliding() || mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING)) return;
+        if (!canSmash() || mc.player.fallDistance <= slamThreshold.get().floatValue()) return;
 
         Entity target = mc.crosshairTarget instanceof EntityHitResult hit && isValidTarget(hit.getEntity())
             ? hit.getEntity()
             : findTarget(doublePopRange.get(), 90.0, false);
         if (!(target instanceof LivingEntity living)) return;
+        double distance = target.distanceTo(mc.player);
+        if (distance < 2.0 || distance > doublePopRange.get()) return;
 
         int spear = findSpearSlot();
         int mace = findMaceSlot(true);
