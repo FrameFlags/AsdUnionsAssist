@@ -47,9 +47,8 @@ public class PerfectWindchargeBoost extends Module {
         .build()
     );
 
-    private record TrackedCharge(Vec3d pos, Entity owner) {}
-
-    private final Map<Integer, TrackedCharge> charges = new HashMap<>();
+    private final Map<Integer, Vec3d> chargePositions = new HashMap<>();
+    private final Map<Integer, Entity> chargeOwners = new HashMap<>();
 
     public PerfectWindchargeBoost() {
         super(AsdUnionsAssist.CATEGORY, "perfect-windcharge-boost",
@@ -58,7 +57,8 @@ public class PerfectWindchargeBoost extends Module {
 
     @Override
     public void onDeactivate() {
-        charges.clear();
+        chargePositions.clear();
+        chargeOwners.clear();
     }
 
     @EventHandler
@@ -70,20 +70,24 @@ public class PerfectWindchargeBoost extends Module {
 
         for (WindChargeEntity charge : mc.world.getEntitiesByClass(WindChargeEntity.class, area, e -> true)) {
             current.add(charge.getId());
-            charges.put(charge.getId(), new TrackedCharge(charge.getEntityPos(), charge.getOwner()));
+            chargePositions.put(charge.getId(), charge.getEntityPos());
+            chargeOwners.put(charge.getId(), charge.getOwner());
         }
 
-        Iterator<Map.Entry<Integer, TrackedCharge>> iterator = charges.entrySet().iterator();
+        Iterator<Integer> iterator = chargePositions.keySet().iterator();
         while (iterator.hasNext()) {
-            Map.Entry<Integer, TrackedCharge> entry = iterator.next();
+            int id = iterator.next();
+            Vec3d pos = chargePositions.get(id);
             iterator.remove();
 
             // Still alive: it did not burst yet.
-            if (current.contains(entry.getKey())) continue;
+            if (current.contains(id)) {
+                continue;
+            }
 
-            TrackedCharge charge = entry.getValue();
-            if (charge.owner() != mc.player) continue;
-            if (charge.pos().distanceTo(mc.player.getEntityPos()) > 5) continue;
+            Entity owner = chargeOwners.remove(id);
+            if (owner != mc.player || pos == null) continue;
+            if (pos.distanceTo(mc.player.getEntityPos()) > 5) continue;
 
             Vec3d velocity = mc.player.getVelocity();
             if (velocity.y < 0.1) continue; // the burst did not push us upward
