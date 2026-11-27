@@ -449,6 +449,7 @@ public class Mace extends Module {
     /** Lock the current look target and slam it as soon as fall height is reached. */
     private void updateAutoSlam() {
         if (!slamOnHeight.get() || !isActive()) return;
+        if (doublePopPhase != DoublePopPhase.IDLE) return;
         if (mc.player.isOnGround()) slamStruck = false;
         if (slamStruck || mc.player.isGliding() || mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING)) return;
         if (elytraMacing.get() && elytraState != ElytraState.Idle) return;
@@ -679,6 +680,7 @@ public class Mace extends Module {
         mc.player.setYaw(oldYaw);
         mc.player.setPitch(oldPitch);
 
+        slamStruck = true;
         doublePopSwapBack = 2;
         doublePopCooldownTicks = doublePopCooldown.get();
         doublePopPhase = DoublePopPhase.IDLE;
