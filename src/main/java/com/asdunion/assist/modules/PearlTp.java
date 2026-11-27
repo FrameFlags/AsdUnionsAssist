@@ -57,6 +57,9 @@ public class PearlTp extends Module {
     private EnderPearlEntity pearl;
     private int highestPearlId;
     private int ticks;
+    private boolean awaitingTeleport;
+    private int awaitingTicks;
+    private double preTeleportY;
 
     public PearlTp() {
         super(AsdUnionsAssist.CATEGORY, "pearl-tp",
@@ -75,6 +78,8 @@ public class PearlTp extends Module {
         sequenceActive = false;
         pearl = null;
         ticks = 0;
+        awaitingTeleport = false;
+        awaitingTicks = 0;
     }
 
     /** Called by AutoPearlTp. */
@@ -94,6 +99,17 @@ public class PearlTp extends Module {
             start();
             return;
         }
+        if (awaitingTeleport) {
+            awaitingTicks++;
+            double rise = mc.player.getY() - preTeleportY;
+            if (rise > 3.0 || awaitingTicks > 40) {
+                debug("teleport detected (rise=%.2f ticks=%d) - disabling", rise, awaitingTicks);
+                awaitingTeleport = false;
+                toggle(); // Meteor proper disable
+            }
+            return;
+        }
+
         if (!sequenceActive) return;
 
         ticks++;
@@ -118,6 +134,9 @@ public class PearlTp extends Module {
 
         if (ticks >= windDelay.get()) {
             windCharge();
+            preTeleportY = mc.player.getY();
+            awaitingTeleport = true;
+            awaitingTicks = 0;
             reset();
         }
     }
