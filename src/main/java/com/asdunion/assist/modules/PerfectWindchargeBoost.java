@@ -9,6 +9,7 @@ import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.attribute.EntityAttributes;
 import net.minecraft.entity.projectile.WindChargeEntity;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
@@ -30,6 +31,20 @@ public class PerfectWindchargeBoost extends Module {
         .min(0.1)
         .max(10)
         .sliderRange(0.1, 6)
+        .build()
+    );
+
+    private final Setting<Boolean> compensateArmour = sgGeneral.add(new BoolSetting.Builder()
+        .name("compensate-armour")
+        .description("Scale the boost up to cancel explosion knockback resistance (Blast Protection / netherite).")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Boolean> boostEvenWithoutKnockback = sgGeneral.add(new BoolSetting.Builder()
+        .name("boost-even-without-knockback")
+        .description("Apply the boost even when the server gave you no upward velocity at all (e.g. immunity).")
+        .defaultValue(true)
         .build()
     );
 
@@ -90,16 +105,33 @@ public class PerfectWindchargeBoost extends Module {
             if (pos.distanceTo(mc.player.getEntityPos()) > 5) continue;
 
             Vec3d velocity = mc.player.getVelocity();
-            if (velocity.y < 0.1) continue; // the burst did not push us upward
+            if (!boostEvenWithoutKnockback.get() && velocity.y < 0.1) continue;
 
-            double vertical = upwardVelocity.get();
+            double resistance = explosionResistance();
+            double compensated = upwardVelocity.get();
+            if (compensateArmour.get() && resistance > 0.0 && resistance < 1.0) {
+                compensated /= (1.0 - resistance);
+            }
+            System.out.printf("[WindBoost] burst velocityY=%.3f resistance=%.2f boost=%.3f%n",
+                velocity.y, resistance, compensated);
+
             if (keepHorizontal.get()) {
-                mc.player.setVelocity(velocity.x, vertical, velocity.z);
+                mc.player.setVelocity(velocity.x, compensated, velocity.z);
             } else {
-                mc.player.setVelocity(0, vertical, 0);
+                mc.player.setVelocity(0, compensated, 0);
             }
 
             if (clearFallDamage.get()) mc.player.fallDistance = 0;
         }
+    }
+
+    /** Explosion knockback resistance is what actually damps wind charges. */
+    private double explosionResistance() {
+        var explosion = mc.player.getAttributeInstance(EntityAttributes.EXPLOSION_KNOCKBACK_RESISTANCE);
+        double value = explosion != null ? explosion.getValue() : 0.0;
+        if (value > 0.0) return Math.min(value, 0.95);
+
+        var knockback = mc.player.getAttributeInstance(EntityAttributes.KNOCKBACK_RESISTANCE);
+        return knockback != null ? Math.min(knockback.getValue(), 0.95) : 0.0;
     }
 }
