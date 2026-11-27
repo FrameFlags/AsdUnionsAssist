@@ -182,10 +182,6 @@ public class Spear extends Module {
     private void onAttackEntity(AttackEntityEvent event) {
         // Swapping here is too late - the attack has already gone out.
         // swapOnAttack is handled in onDoAttack before the attack is sent.
-        return;
-        if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
-        if (!isValid(event.entity)) return;
-        performSwap();
     }
 
     @EventHandler
