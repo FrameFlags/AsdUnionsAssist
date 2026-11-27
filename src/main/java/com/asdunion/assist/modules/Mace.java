@@ -32,6 +32,7 @@ import org.lwjgl.glfw.GLFW;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.EntityType;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.SpawnGroup;
@@ -84,15 +85,17 @@ public class Mace extends Module {
 
     private final Setting<Boolean> doublePopEnabled = sgDoublePop.add(new BoolSetting.Builder()
         .name("double-pop")
-        .description("Enable the spear charge -> same-tick mace attribute-swap double pop.")
+        .description("Automatically try the spear charge -> same-tick mace double pop when falling at a target with a spear and mace in the hotbar.")
         .defaultValue(true)
         .build()
     );
 
-    private final Setting<Keybind> doublePopKey = sgDoublePop.add(new KeybindSetting.Builder()
-        .name("double-pop-key")
-        .description("Press while falling toward a target to start the spear charge and finish with a mace smash.")
-        .defaultValue(Keybind.fromKey(GLFW.GLFW_KEY_G))
+    private final Setting<Integer> doublePopCooldown = sgDoublePop.add(new IntSetting.Builder()
+        .name("double-pop-cooldown")
+        .description("Ticks to wait between automatic double-pop attempts.")
+        .defaultValue(60)
+        .min(10)
+        .max(300)
         .build()
     );
 
@@ -291,6 +294,14 @@ public class Mace extends Module {
         .build()
     );
 
+    private final Setting<Boolean> elytraChestplateSwap = sgTargeting.add(new BoolSetting.Builder()
+        .name("elytra-chestplate-swap")
+        .description("At the slam point equip a chestplate to stop gliding, hit, then re-equip the elytra and cancel fall damage.")
+        .defaultValue(true)
+        .visible(elytraMacing::get)
+        .build()
+    );
+
     private final Setting<Boolean> windChargeRescue = sgTargeting.add(new BoolSetting.Builder()
         .name("wind-charge-rescue")
         .description("If the elytra mace hit fails, throw a Wind Charge at the ground to cancel fall damage.")
@@ -322,6 +333,7 @@ public class Mace extends Module {
     private Entity doublePopTarget;
     private float doublePopTargetHealth;
     private int doublePopTicks;
+    private int doublePopCooldownTicks;
     private int doublePopSwapBack;
     private int doublePopOriginalSlot = -1;
     private int doublePopMaceSlot = -1;
@@ -332,6 +344,9 @@ public class Mace extends Module {
     private int elytraTicks;
     private int elytraCooldown;
     private boolean elytraAttackConfirmed;
+    private ItemStack savedChest;
+    private boolean chestEquipped;
+    private boolean rescueThrown;
 
     private float strafeYaw;
     private int strafeTicks;
@@ -373,6 +388,7 @@ public class Mace extends Module {
      */
     @EventHandler(priority = EventPriority.HIGH)
     private void onDoAttack(DoAttackEvent event) {
+        if (doublePopPhase == DoublePopPhase.CHARGING) return;
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
 
         // Click only swaps (Breach on ground). Aiming and the slam hit are
@@ -573,34 +589,22 @@ public class Mace extends Module {
         return best;
     }
 
-    /** Start the spear charge -> mace swap sequence from the input tick. */
-    @EventHandler
-    private void onDoublePopKey(KeyEvent event) {
-        if (event.action != KeyAction.Press || !doublePopEnabled.get()) return;
-        if (!doublePopKey.get().matches(event.input)) return;
-        if (doublePopPhase != DoublePopPhase.IDLE) return;
+    /** Arm the sequence automatically when falling toward a valid target. */
+    private void startDoublePop() {
+        if (doublePopPhase != DoublePopPhase.IDLE || doublePopCooldownTicks > 0) return;
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
-
-        if (mc.player.isOnGround() || mc.player.isGliding() || mc.player.getVelocity().y >= 0) {
-            warning("Double pop needs to be falling toward the target.");
-            return;
-        }
+        if (!doublePopEnabled.get()) return;
+        if (mc.player.isOnGround() || mc.player.isGliding() || mc.player.getVelocity().y >= 0) return;
 
         Entity target = mc.crosshairTarget instanceof EntityHitResult hit && isValidTarget(hit.getEntity())
             ? hit.getEntity()
             : findTarget(doublePopRange.get(), 90.0, false);
-        if (!(target instanceof LivingEntity living)) {
-            warning("No living target for double pop.");
-            return;
-        }
+        if (!(target instanceof LivingEntity living)) return;
 
         int spear = findSpearSlot();
         int mace = findMaceSlot(true);
         if (mace == -1) mace = findAnyMaceSlot();
-        if (spear == -1 || mace == -1) {
-            warning("Need a spear and a mace in the hotbar for double pop.");
-            return;
-        }
+        if (spear == -1 || mace == -1) return;
 
         doublePopOriginalSlot = mc.player.getInventory().getSelectedSlot();
         if (!InvUtils.swap(spear, false)) {
@@ -613,7 +617,7 @@ public class Mace extends Module {
         doublePopTargetHealth = living.getHealth();
         doublePopTicks = 0;
         doublePopPhase = DoublePopPhase.CHARGING;
-        info("Double pop armed: hold the spear at " + target.getName().getString());
+        info("Double pop armed: holding spear at " + target.getName().getString());
     }
 
     /** Hold the spear use button until the charge attack lands, then swap+smash. */
@@ -623,7 +627,11 @@ public class Mace extends Module {
             return;
         }
 
+        if (doublePopCooldownTicks > 0) doublePopCooldownTicks--;
+
         if (doublePopPhase == DoublePopPhase.IDLE) {
+            if (doublePopEnabled.get()) startDoublePop();
+            if (doublePopPhase != DoublePopPhase.IDLE) return;
             if (doublePopSwapBack > 0 && --doublePopSwapBack == 0) {
                 if (doublePopOriginalSlot != -1) InvUtils.swap(doublePopOriginalSlot, false);
                 doublePopOriginalSlot = -1;
@@ -653,8 +661,8 @@ public class Mace extends Module {
     private void performDoublePopStrike() {
         if (mc.player == null || mc.interactionManager == null || doublePopTarget == null) return;
 
-        float yaw = Rotations.getYaw(doublePopTarget);
-        float pitch = Rotations.getPitch(doublePopTarget, Target.Body);
+        float yaw = (float) Rotations.getYaw(doublePopTarget);
+        float pitch = (float) Rotations.getPitch(doublePopTarget, Target.Body);
         float oldYaw = mc.player.getYaw();
         float oldPitch = mc.player.getPitch();
         mc.player.setYaw(yaw);
@@ -672,6 +680,7 @@ public class Mace extends Module {
         mc.player.setPitch(oldPitch);
 
         doublePopSwapBack = 2;
+        doublePopCooldownTicks = doublePopCooldown.get();
         doublePopPhase = DoublePopPhase.IDLE;
         doublePopTarget = null;
         info("Double pop: mace smash fired");
@@ -679,6 +688,7 @@ public class Mace extends Module {
 
     private void abortDoublePop() {
         if (mc.player != null && doublePopOriginalSlot != -1) InvUtils.swap(doublePopOriginalSlot, false);
+        doublePopCooldownTicks = doublePopCooldown.get();
         resetDoublePop();
     }
 
@@ -776,10 +786,13 @@ public class Mace extends Module {
                 Entity target = findTarget();
                 if (target == null) return;
 
-                // START_FALL_FLYING is a toggle at 1.21.11: sending it while
-                // gliding stops flight server-side (Meteor's ElytraFly does this).
-                mc.player.networkHandler.sendPacket(new ClientCommandC2SPacket(mc.player, ClientCommandC2SPacket.Mode.START_FALL_FLYING));
-                mc.player.setVelocity(0, 0, 0);
+                if (!elytraChestplateSwap.get()) {
+                    // START_FALL_FLYING is a toggle at 1.21.11: sending it while
+                    // gliding stops flight server-side (Meteor's ElytraFly does this).
+                    mc.player.networkHandler.sendPacket(new ClientCommandC2SPacket(mc.player, ClientCommandC2SPacket.Mode.START_FALL_FLYING));
+                    mc.player.setVelocity(0, 0, 0);
+                }
+                rescueThrown = false;
 
                 elytraTarget = target;
                 elytraState = ElytraState.Dropping;
@@ -797,6 +810,11 @@ public class Mace extends Module {
                     elytraAttackConfirmed = false;
                     elytraTicks = 0;
                     elytraState = ElytraState.WaitingOutcome;
+
+                    if (elytraChestplateSwap.get() && !equipChestplate()) {
+                        mc.player.networkHandler.sendPacket(new ClientCommandC2SPacket(
+                            mc.player, ClientCommandC2SPacket.Mode.START_FALL_FLYING));
+                    }
                     strikeTarget(elytraTarget);
                 }
             }
@@ -809,6 +827,7 @@ public class Mace extends Module {
                 if (elytraTicks >= windChargeDelay.get()) {
                     if (windChargeRescue.get() && !mc.player.isOnGround() && mc.player.fallDistance > 2) {
                         throwWindChargeAtGround();
+                        rescueThrown = true;
                         elytraTicks = 0;
                         elytraState = ElytraState.Rescuing;
                     } else {
@@ -867,8 +886,47 @@ public class Mace extends Module {
     }
 
     private void finishElytra() {
+        if (chestEquipped) {
+            restoreElytra();
+            if (windChargeRescue.get() && !rescueThrown) throwWindChargeAtGround();
+        }
         resetElytra();
         elytraCooldown = 30;
+    }
+
+    /** Equip a chestplate from the hotbar; this stops the elytra glide. */
+    private boolean equipChestplate() {
+        if (mc.player == null || mc.interactionManager == null) return false;
+        int slot = -1;
+        for (int i = 0; i < 9; i++) {
+            ItemStack stack = mc.player.getInventory().getStack(i);
+            if (!stack.isEmpty() && stack.isIn(ItemTags.CHEST_ARMOR)) { slot = i; break; }
+        }
+        if (slot == -1) return false;
+
+        savedChest = mc.player.getEquippedStack(EquipmentSlot.CHEST).copy();
+        int previous = mc.player.getInventory().getSelectedSlot();
+        if (!InvUtils.swap(slot, false)) { savedChest = null; return false; }
+        mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
+        InvUtils.swap(previous, false);
+        chestEquipped = true;
+        return true;
+    }
+
+    private void restoreElytra() {
+        if (mc.player == null || mc.interactionManager == null || savedChest == null) return;
+        int slot = -1;
+        for (int i = 0; i < 9; i++) {
+            ItemStack stack = mc.player.getInventory().getStack(i);
+            if (!stack.isEmpty() && stack.getItem() == savedChest.getItem()) { slot = i; break; }
+        }
+        if (slot == -1) return;
+        int previous = mc.player.getInventory().getSelectedSlot();
+        if (!InvUtils.swap(slot, false)) return;
+        mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
+        InvUtils.swap(previous, false);
+        chestEquipped = false;
+        savedChest = null;
     }
 
     private void resetElytra() {
