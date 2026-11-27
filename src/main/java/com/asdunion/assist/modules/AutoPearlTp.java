@@ -127,6 +127,8 @@ public class AutoPearlTp extends Module {
             }
 
             trackPlayers();
+            PearlTp pearlTp = Modules.get().get(PearlTp.class);
+            if (pearlTp != null && !pearlTp.isActive()) pearlTp.toggle();
             PearlTp.trigger();
             cooldownTicks = cooldown.get();
             toggle(); // one-shot: disarm after firing
