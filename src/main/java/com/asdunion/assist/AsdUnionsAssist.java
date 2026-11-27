@@ -4,6 +4,8 @@ import com.asdunion.assist.modules.AutoLegitTotem;
 import com.asdunion.assist.modules.FastXp;
 import com.asdunion.assist.modules.LocatorPlayerCoordinateCalculator;
 import com.asdunion.assist.modules.Mace;
+import com.asdunion.assist.modules.PearlTp;
+import com.asdunion.assist.modules.AutoPearlTp;
 import com.asdunion.assist.modules.PearlDrop;
 import com.asdunion.assist.modules.AutoCart;
 import com.asdunion.assist.modules.AntiServerCheck;
@@ -22,6 +24,8 @@ public class AsdUnionsAssist extends MeteorAddon {
     public void onInitialize() {
         Modules.get().add(new AntiServerCheck());
         Modules.get().add(new Mace());
+        Modules.get().add(new PearlTp());
+        Modules.get().add(new AutoPearlTp());
         Modules.get().add(new PearlDrop());
         Modules.get().add(new AutoCart());
         Modules.get().add(new Sprint());
