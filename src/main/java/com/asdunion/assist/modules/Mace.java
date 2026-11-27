@@ -5,6 +5,7 @@ import meteordevelopment.meteorclient.MeteorClient;
 import meteordevelopment.meteorclient.events.entity.player.AttackEntityEvent;
 import meteordevelopment.meteorclient.events.entity.player.DoAttackEvent;
 import meteordevelopment.meteorclient.events.entity.player.PlayerMoveEvent;
+import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.DoubleSetting;
@@ -21,6 +22,8 @@ import meteordevelopment.meteorclient.utils.entity.Target;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.meteorclient.utils.player.PlayerUtils;
 import meteordevelopment.meteorclient.utils.player.Rotations;
+import meteordevelopment.meteorclient.renderer.ShapeMode;
+import meteordevelopment.meteorclient.utils.render.color.Color;
 import meteordevelopment.orbit.EventHandler;
 import meteordevelopment.orbit.EventPriority;
 import net.minecraft.enchantment.Enchantments;
@@ -206,6 +209,13 @@ public class Mace extends Module {
         .build()
     );
 
+    private final Setting<Boolean> highlightSlamTarget = sgTargeting.add(new BoolSetting.Builder()
+        .name("highlight-slam-target")
+        .description("Draw a red outline around the entity the KillAura targeter has locked for the slam.")
+        .defaultValue(true)
+        .build()
+    );
+
     private final Setting<RotationMode> rotationMode = sgTargeting.add(new EnumSetting.Builder<RotationMode>()
         .name("rotation-mode")
         .description("Silent rotates the server-facing camera only; Client also turns your view; None does not rotate.")
@@ -362,11 +372,7 @@ public class Mace extends Module {
     /** Lock the current look target and slam it as soon as fall height is reached. */
     private void updateAutoSlam() {
         if (!slamOnHeight.get() || !isActive()) return;
-        if (mc.player.isOnGround()) {
-            slamStruck = false;
-            slamTarget = null;
-            return;
-        }
+        if (mc.player.isOnGround()) slamStruck = false;
         if (slamStruck || mc.player.isGliding() || mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING)) return;
         if (elytraMacing.get() && elytraState != ElytraState.Idle) return;
 
@@ -374,9 +380,21 @@ public class Mace extends Module {
         if (target == null || !target.isAlive()) return;
         slamTarget = target;
 
-        if (!canSmash()) return;
+        if (mc.player.isOnGround() || !canSmash()) return;
         slamStruck = true;
         strikeTarget(target);
+    }
+
+    @EventHandler
+    private void onRender3D(Render3DEvent event) {
+        if (!isActive() || !highlightSlamTarget.get()) return;
+        if (slamTarget == null || !slamTarget.isAlive() || mc.world == null) return;
+
+        Box box = slamTarget.getBoundingBox();
+        Color side = new Color(255, 0, 0, 30);
+        Color line = new Color(255, 0, 0, 255);
+        event.renderer.box(box.minX, box.minY, box.minZ, box.maxX, box.maxY, box.maxZ,
+            side, line, ShapeMode.Both, 0);
     }
 
     /**
