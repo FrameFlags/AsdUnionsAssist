@@ -51,6 +51,13 @@ public class Spear extends Module {
         .build()
     );
 
+    private final Setting<Keybind> swapOnlyKey = sgGeneral.add(new KeybindSetting.Builder()
+        .name("lunge-swap-key")
+        .description("Swap to your best Lunge spear and keep it in hand for a manual lunge click.")
+        .defaultValue(Keybind.fromKey(GLFW.GLFW_KEY_B))
+        .build()
+    );
+
     private final Setting<Boolean> requireLunge = sgGeneral.add(new BoolSetting.Builder()
         .name("require-lunge")
         .description("Only swap to a spear that has the Lunge enchantment.")
@@ -219,7 +226,15 @@ public class Spear extends Module {
     /** Press the bound key to attribute-swap to a Lunge spear and strike. */
     @EventHandler
     private void onKey(KeyEvent event) {
-        if (event.action != KeyAction.Press || !lungeKey.get().matches(event.input)) return;
+        if (event.action != KeyAction.Press) return;
+
+        if (swapOnlyKey.get().matches(event.input)) {
+            event.cancel();
+            swapToLungeSpear();
+            return;
+        }
+
+        if (!lungeKey.get().matches(event.input)) return;
         if (mc.player == null || mc.interactionManager == null || mc.world == null) return;
 
         Entity target = null;
@@ -240,6 +255,18 @@ public class Spear extends Module {
             // No target: just hold the Lunge spear ready for the next attack.
             lungeStrike(null);
         }
+    }
+
+    /** Swap only - leaves the Lunge spear equipped so a manual click uses it. */
+    private void swapToLungeSpear() {
+        if (mc.player == null || mc.interactionManager == null) return;
+        int slot = findLungeSpearSlot();
+        debug("swap-only: slot=%d", slot);
+        if (slot == -1 || slot == mc.player.getInventory().getSelectedSlot()) return;
+        if (!InvUtils.swap(slot, false)) return;
+        // Keep it equipped: cancel any pending swap-back so the spear cannot be
+        // swapped away before the player's lunge click lands.
+        clearSwap();
     }
 
     private void lungeStrike(Entity target) {
