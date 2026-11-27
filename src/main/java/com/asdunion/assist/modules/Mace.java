@@ -4,6 +4,7 @@ import com.asdunion.assist.AsdUnionsAssist;
 import meteordevelopment.meteorclient.MeteorClient;
 import meteordevelopment.meteorclient.events.entity.player.AttackEntityEvent;
 import meteordevelopment.meteorclient.events.entity.player.DoAttackEvent;
+import meteordevelopment.meteorclient.events.meteor.KeyEvent;
 import meteordevelopment.meteorclient.events.entity.player.PlayerMoveEvent;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -26,6 +27,9 @@ import meteordevelopment.meteorclient.renderer.ShapeMode;
 import meteordevelopment.meteorclient.utils.render.color.Color;
 import meteordevelopment.orbit.EventHandler;
 import meteordevelopment.orbit.EventPriority;
+import meteordevelopment.meteorclient.utils.misc.input.KeyAction;
+import org.lwjgl.glfw.GLFW;
+import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
@@ -76,6 +80,40 @@ public class Mace extends Module {
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final SettingGroup sgTargeting = settings.createGroup("Targeting");
+    private final SettingGroup sgDoublePop = settings.createGroup("Spear Mace Double Pop");
+
+    private final Setting<Boolean> doublePopEnabled = sgDoublePop.add(new BoolSetting.Builder()
+        .name("double-pop")
+        .description("Enable the spear charge -> same-tick mace attribute-swap double pop.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Keybind> doublePopKey = sgDoublePop.add(new KeybindSetting.Builder()
+        .name("double-pop-key")
+        .description("Press while falling toward a target to start the spear charge and finish with a mace smash.")
+        .defaultValue(Keybind.fromKey(GLFW.GLFW_KEY_G))
+        .build()
+    );
+
+    private final Setting<Double> doublePopRange = sgDoublePop.add(new DoubleSetting.Builder()
+        .name("double-pop-range")
+        .description("Max distance to the target for the double-pop sequence (spear reach is 4.5).")
+        .defaultValue(4.5)
+        .min(2)
+        .max(8)
+        .sliderRange(2, 6)
+        .build()
+    );
+
+    private final Setting<Integer> doublePopTimeout = sgDoublePop.add(new IntSetting.Builder()
+        .name("double-pop-timeout")
+        .description("Ticks to wait for the spear charge hit before aborting.")
+        .defaultValue(40)
+        .min(10)
+        .max(120)
+        .build()
+    );
 
     private final Setting<Double> slamThreshold = sgGeneral.add(new DoubleSetting.Builder()
         .name("slam-threshold")
@@ -279,6 +317,16 @@ public class Mace extends Module {
     private int backTimer;
     private boolean awaitingBack;
 
+    private enum DoublePopPhase { IDLE, CHARGING }
+    private DoublePopPhase doublePopPhase = DoublePopPhase.IDLE;
+    private Entity doublePopTarget;
+    private float doublePopTargetHealth;
+    private int doublePopTicks;
+    private int doublePopSwapBack;
+    private int doublePopOriginalSlot = -1;
+    private int doublePopMaceSlot = -1;
+    private boolean suppressSwap;
+
     private ElytraState elytraState = ElytraState.Idle;
     private Entity elytraTarget;
     private int elytraTicks;
@@ -305,6 +353,7 @@ public class Mace extends Module {
         resetFallTracking();
         resetElytra();
         strafeTicks = 0;
+        resetDoublePop();
     }
 
     @Override
@@ -371,6 +420,7 @@ public class Mace extends Module {
     /** Direct crosshair hits: swap only, the vanilla attack already lands. */
     @EventHandler
     private void onAttackEntity(AttackEntityEvent event) {
+        if (suppressSwap) return;
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
         Entity target = event.entity;
         if (!isValidTarget(target)) return;
@@ -521,6 +571,140 @@ public class Mace extends Module {
         }
 
         return best;
+    }
+
+    /** Start the spear charge -> mace swap sequence from the input tick. */
+    @EventHandler
+    private void onDoublePopKey(KeyEvent event) {
+        if (event.action != KeyAction.Press || !doublePopEnabled.get()) return;
+        if (!doublePopKey.get().matches(event.input)) return;
+        if (doublePopPhase != DoublePopPhase.IDLE) return;
+        if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
+
+        if (mc.player.isOnGround() || mc.player.isGliding() || mc.player.getVelocity().y >= 0) {
+            warning("Double pop needs to be falling toward the target.");
+            return;
+        }
+
+        Entity target = mc.crosshairTarget instanceof EntityHitResult hit && isValidTarget(hit.getEntity())
+            ? hit.getEntity()
+            : findTarget(doublePopRange.get(), 90.0, false);
+        if (!(target instanceof LivingEntity living)) {
+            warning("No living target for double pop.");
+            return;
+        }
+
+        int spear = findSpearSlot();
+        int mace = findMaceSlot(true);
+        if (mace == -1) mace = findAnyMaceSlot();
+        if (spear == -1 || mace == -1) {
+            warning("Need a spear and a mace in the hotbar for double pop.");
+            return;
+        }
+
+        doublePopOriginalSlot = mc.player.getInventory().getSelectedSlot();
+        if (!InvUtils.swap(spear, false)) {
+            doublePopOriginalSlot = -1;
+            return;
+        }
+
+        doublePopMaceSlot = mace;
+        doublePopTarget = target;
+        doublePopTargetHealth = living.getHealth();
+        doublePopTicks = 0;
+        doublePopPhase = DoublePopPhase.CHARGING;
+        info("Double pop armed: hold the spear at " + target.getName().getString());
+    }
+
+    /** Hold the spear use button until the charge attack lands, then swap+smash. */
+    private void updateDoublePop() {
+        if (mc.player == null || mc.interactionManager == null) {
+            resetDoublePop();
+            return;
+        }
+
+        if (doublePopPhase == DoublePopPhase.IDLE) {
+            if (doublePopSwapBack > 0 && --doublePopSwapBack == 0) {
+                if (doublePopOriginalSlot != -1) InvUtils.swap(doublePopOriginalSlot, false);
+                doublePopOriginalSlot = -1;
+                doublePopMaceSlot = -1;
+            }
+            return;
+        }
+
+        doublePopTicks++;
+        if (doublePopTicks > doublePopTimeout.get() || doublePopTarget == null
+            || !doublePopTarget.isAlive()
+            || doublePopTarget.distanceTo(mc.player) > doublePopRange.get() + 2.0) {
+            abortDoublePop();
+            return;
+        }
+
+        // Holding use is what triggers the spear's automatic charge attack.
+        mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
+
+        float health = doublePopTarget instanceof LivingEntity living ? living.getHealth() : 0;
+        if (health < doublePopTargetHealth - 0.01f) {
+            performDoublePopStrike();
+        }
+    }
+
+    /** Swap to the mace and attack in the SAME tick - that is the attribute swap. */
+    private void performDoublePopStrike() {
+        if (mc.player == null || mc.interactionManager == null || doublePopTarget == null) return;
+
+        float yaw = Rotations.getYaw(doublePopTarget);
+        float pitch = Rotations.getPitch(doublePopTarget, Target.Body);
+        float oldYaw = mc.player.getYaw();
+        float oldPitch = mc.player.getPitch();
+        mc.player.setYaw(yaw);
+        mc.player.setPitch(pitch);
+        mc.player.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(
+            yaw, pitch, mc.player.isOnGround(), mc.player.horizontalCollision));
+
+        suppressSwap = true;
+        InvUtils.swap(doublePopMaceSlot, false);
+        mc.interactionManager.attackEntity(mc.player, doublePopTarget);
+        mc.player.swingHand(Hand.MAIN_HAND);
+        suppressSwap = false;
+
+        mc.player.setYaw(oldYaw);
+        mc.player.setPitch(oldPitch);
+
+        doublePopSwapBack = 2;
+        doublePopPhase = DoublePopPhase.IDLE;
+        doublePopTarget = null;
+        info("Double pop: mace smash fired");
+    }
+
+    private void abortDoublePop() {
+        if (mc.player != null && doublePopOriginalSlot != -1) InvUtils.swap(doublePopOriginalSlot, false);
+        resetDoublePop();
+    }
+
+    private void resetDoublePop() {
+        doublePopPhase = DoublePopPhase.IDLE;
+        doublePopTarget = null;
+        doublePopTicks = 0;
+        doublePopSwapBack = 0;
+        doublePopOriginalSlot = -1;
+        doublePopMaceSlot = -1;
+    }
+
+    private int findSpearSlot() {
+        for (int i = 0; i < 9; i++) {
+            ItemStack stack = mc.player.getInventory().getStack(i);
+            if (!stack.isEmpty() && stack.isIn(ItemTags.SPEARS)) return i;
+        }
+        return -1;
+    }
+
+    private int findAnyMaceSlot() {
+        for (int i = 0; i < 9; i++) {
+            ItemStack stack = mc.player.getInventory().getStack(i);
+            if (!stack.isEmpty() && stack.getItem() instanceof MaceItem) return i;
+        }
+        return -1;
     }
 
     // ── Swap lifecycle ────────────────────────────────────────────────────────
