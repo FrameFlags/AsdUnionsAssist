@@ -352,7 +352,7 @@ public class Mace extends Module {
     private int strafeTicks;
     private Entity slamTarget;
     private boolean slamStruck;
-    private float lastFallDistance;
+    private double lastFallDistance;
 
     public Mace() {
         super(AsdUnionsAssist.CATEGORY, "mace",
@@ -449,8 +449,8 @@ public class Mace extends Module {
 
     /** Lock the current look target and slam it as soon as fall height is reached. */
     private void updateAutoSlam() {
-        float fall = mc.player.fallDistance;
-        float fallDrop = lastFallDistance - fall;
+        double fall = mc.player.fallDistance;
+        double fallDrop = lastFallDistance - fall;
         lastFallDistance = fall;
         // A wind charge blast (or any fall reset) re-arms the slam: the player
         // can be launched back up and fall toward the same target again.
