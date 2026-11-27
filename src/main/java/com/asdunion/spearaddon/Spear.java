@@ -27,6 +27,8 @@ import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
+import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
 import net.minecraft.util.ActionResult;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.util.Hand;
@@ -128,6 +130,7 @@ public class Spear extends Module {
     private int backTimer;
     private boolean awaitingBack;
     private int rightClickCooldown;
+    private boolean striking;
 
     private void debug(String format, Object... args) {
         if (!spearDebug.get()) return;
@@ -172,21 +175,14 @@ public class Spear extends Module {
             target = findTarget();
         }
 
-        if (target != null) {
-            final Entity finalTarget = target;
-            Rotations.rotate(Rotations.getYaw(target), Rotations.getPitch(target, Target.Body), 100, () -> {
-                if (!isActive() || mc.player == null || mc.interactionManager == null || !finalTarget.isAlive()) return;
-                lungeStrike(finalTarget);
-            });
-        } else {
-            lungeStrike(null);
-        }
+        lungeStrike(target);
     }
 
     @EventHandler
     private void onAttackEntity(AttackEntityEvent event) {
-        if (!swapOnAttack.get()) return;
-        if (!allowed()) return;
+        // Swapping here is too late - the attack has already gone out.
+        // swapOnAttack is handled in onDoAttack before the attack is sent.
+        return;
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
         if (!isValid(event.entity)) return;
         performSwap();
@@ -194,6 +190,7 @@ public class Spear extends Module {
 
     @EventHandler
     private void onDoAttack(DoAttackEvent event) {
+        if (striking) return;
         if (!swapOnAttack.get() || !autoAim.get() || !allowed()) return;
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
         if (mc.crosshairTarget instanceof EntityHitResult hit && isValid(hit.getEntity())) return;
@@ -201,14 +198,10 @@ public class Spear extends Module {
         Entity target = findTarget();
         if (target == null) return;
 
+        int slot = findLungeSpearSlot();
+        if (slot == -1) return;
         event.cancel();
-        Rotations.rotate(Rotations.getYaw(target), Rotations.getPitch(target, Target.Body), 100, () -> {
-            if (!isActive() || mc.player == null || mc.interactionManager == null) return;
-            if (!target.isAlive()) return;
-            performSwap();
-            mc.interactionManager.attackEntity(mc.player, target);
-            mc.player.swingHand(Hand.MAIN_HAND);
-        });
+        spearStrike(target, slot);
     }
 
     @EventHandler
@@ -246,11 +239,7 @@ public class Spear extends Module {
 
         if (target != null) {
             event.cancel();
-            final Entity finalTarget = target;
-            Rotations.rotate(Rotations.getYaw(finalTarget), Rotations.getPitch(finalTarget, Target.Body), 100, () -> {
-                if (!isActive() || mc.player == null || mc.interactionManager == null || !finalTarget.isAlive()) return;
-                lungeStrike(finalTarget);
-            });
+            lungeStrike(target);
         } else {
             // No target: just hold the Lunge spear ready for the next attack.
             lungeStrike(null);
@@ -270,28 +259,100 @@ public class Spear extends Module {
     }
 
     private void lungeStrike(Entity target) {
-        if (awaitingBack) return;
-        if (mc.player == null || mc.interactionManager == null) return;
-
         int slot = findLungeSpearSlot();
-        debug("lungeStrike: target=%s slot=%d awaitingBack=%s",
-            target == null ? "none" : target.getName().getString(), slot, awaitingBack);
+        debug("lungeStrike: target=%s slot=%d", target == null ? "none" : target.getName().getString(), slot);
         if (slot == -1) return;
+        if (target == null) {
+            swapToLungeSpear();
+            return;
+        }
+        spearStrike(target, slot);
+    }
 
-        if (slot != mc.player.getInventory().getSelectedSlot()) {
-            prevSlot = mc.player.getInventory().getSelectedSlot();
-            if (!InvUtils.swap(slot, false)) {
-                prevSlot = -1;
-                return;
-            }
-            awaitingBack = true;
-            backTimer = swapBackDelay.get();
+    /**
+     * Lunge only activates on a jab. The spear's jab cooldown must be bypassed
+     * by swapping from a low-cooldown item and attacking in the SAME tick.
+     */
+    private void spearStrike(Entity target, int spearSlot) {
+        if (mc.player == null || mc.interactionManager == null) return;
+        if (!isValid(target)) return;
+        if (!canLunge()) {
+            debug("lunge skipped: %s", lungeBlockReason());
+            return;
+        }
+        double dx = target.getX() - mc.player.getX();
+        double dz = target.getZ() - mc.player.getZ();
+        double horizontal = Math.hypot(dx, dz);
+        if (horizontal < 2.0 || horizontal > 4.5) {
+            debug("lunge skipped: horizontal distance %.2f outside 2-4.5", horizontal);
+            return;
         }
 
-        if (target != null) {
+        striking = true;
+        try {
+            int original = mc.player.getInventory().getSelectedSlot();
+            clearSwap();
+            prevSlot = original;
+
+            // If we are already holding the spear there is no pre-swap item,
+            // so the jab uses the spear's own cooldown and Lunge cannot chain.
+            if (original == spearSlot) {
+                int lowCooldown = findLowCooldownSlot();
+                debug("already holding spear: pre-swap to low cooldown slot %d", lowCooldown);
+                if (lowCooldown != -1 && lowCooldown != spearSlot) InvUtils.swap(lowCooldown, false);
+            }
+
+            float yaw = (float) Rotations.getYaw(target);
+            float pitch = (float) Rotations.getPitch(target, Target.Body);
+            float oldYaw = mc.player.getYaw();
+            float oldPitch = mc.player.getPitch();
+            mc.player.setYaw(yaw);
+            mc.player.setPitch(pitch);
+            mc.player.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(
+                yaw, pitch, mc.player.isOnGround(), mc.player.horizontalCollision));
+
+            InvUtils.swap(spearSlot, false);
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
+
+            mc.player.setYaw(oldYaw);
+            mc.player.setPitch(oldPitch);
+
+            awaitingBack = true;
+            backTimer = swapBackDelay.get();
+            debug("lunge jab sent from slot %d", spearSlot);
+        } finally {
+            striking = false;
         }
+    }
+
+    /** Empty hand is the cleanest pre-swap; failing that a consumable with no cooldown. */
+    private int findLowCooldownSlot() {
+        for (int i = 0; i < 9; i++) {
+            if (mc.player.getInventory().getStack(i).isEmpty()) return i;
+        }
+        for (int i = 0; i < 9; i++) {
+            var item = mc.player.getInventory().getStack(i).getItem();
+            if (item == Items.WIND_CHARGE || item == Items.ENDER_PEARL) return i;
+        }
+        return -1;
+    }
+
+    private boolean canLunge() {
+        return mc.player != null
+            && !mc.player.isGliding()
+            && mc.player.getVehicle() == null
+            && !mc.player.isTouchingWater()
+            && mc.player.getHungerManager().getFoodLevel() > 6;
+    }
+
+    private String lungeBlockReason() {
+        if (mc.player == null) return "no player";
+        if (mc.player.isGliding()) return "gliding";
+        if (mc.player.getVehicle() != null) return "mounted";
+        if (mc.player.isTouchingWater()) return "in water";
+        if (mc.player.getHungerManager().getFoodLevel() <= 6) return "hungry (need > 6 food)";
+        return "unknown";
     }
 
     private int findLungeSpearSlot() {
