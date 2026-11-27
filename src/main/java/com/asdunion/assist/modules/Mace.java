@@ -506,7 +506,7 @@ public class Mace extends Module {
             : findTarget();
         if (target == null || !isValidTarget(target)) return false;
 
-        double distance = target.getBoundingBox().distanceTo(mc.player.getEntityPos());
+        double distance = target.distanceTo(mc.player);
         if (distance > reach) return false;
 
         // If the crosshair ray already lands on this entity, the vanilla swing
