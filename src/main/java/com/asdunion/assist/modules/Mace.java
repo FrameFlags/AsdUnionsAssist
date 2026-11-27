@@ -111,8 +111,8 @@ public class Mace extends Module {
 
     private final Setting<Boolean> breachOnGround = sgGeneral.add(new BoolSetting.Builder()
         .name("breach-on-ground")
-        .description("Prefer a Breach mace for normal, grounded attacks.")
-        .defaultValue(true)
+        .description("Swap to a Breach mace for grounded attacks. OFF = never swap for Breach.")
+        .defaultValue(false)
         .build()
     );
 
@@ -684,7 +684,13 @@ public class Mace extends Module {
             }
         }
 
-        boolean preferEnchanted = slam ? densityOnSlam.get() : breachOnGround.get();
+        if (!slam && breachOnGround.get()) {
+            // Only swap when we actually own a Breach mace. A plain mace is
+            // not a substitute - leave the current slot alone instead.
+            return bestMace;
+        }
+
+        boolean preferEnchanted = slam && densityOnSlam.get();
         if (preferEnchanted && bestMace != -1) return bestMace;
         return anyMace;
     }
