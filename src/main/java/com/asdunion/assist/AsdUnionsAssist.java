@@ -22,6 +22,7 @@ public class AsdUnionsAssist extends MeteorAddon {
 
     @Override
     public void onInitialize() {
+        System.out.println("[ASD-TEST] addon initialized");
         Modules.get().add(new AntiServerCheck());
         Modules.get().add(new Mace());
         Modules.get().add(new PearlTp());

@@ -1,0 +1,109 @@
+name: real-client-test
+
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: 'Seconds to keep the real client open'
+        required: false
+        default: '90'
+
+permissions:
+  contents: read
+
+jobs:
+  launch-client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install launcher dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libgl1-mesa-dri libglu1-mesa x11-utils
+          python3 -m venv /tmp/mclvenv
+          /tmp/mclvenv/bin/pip install --quiet minecraft-launcher-lib
+
+      - name: Download Meteor and Fabric API
+        run: |
+          mkdir -p /tmp/mc/mods
+          METEOR_METADATA="https://maven.meteordev.org/snapshots/meteordevelopment/meteor-client/1.21.11-SNAPSHOT/maven-metadata.xml"
+          VALUE=$(curl -fsSL "$METEOR_METADATA" | sed -n 's:.*<value>\(1\.21\.11-[^<]*\)</value>.*:\1:p' | head -1)
+          test -n "$VALUE"
+          curl -fsSL -o /tmp/mc/mods/meteor-client.jar \
+            "https://maven.meteordev.org/snapshots/meteordevelopment/meteor-client/1.21.11-SNAPSHOT/meteor-client-${VALUE}.jar"
+          FABRIC_API_URL=$(curl -fsSL 'https://api.modrinth.com/v2/project/fabric-api/version?loaders=%5B%22fabric%22%5D&game_versions=%5B%221.21.11%22%5D' \
+            | jq -r '.[0].files[] | select(.primary == true) | .url' | head -1)
+          test -n "$FABRIC_API_URL"
+          curl -fsSL -o /tmp/mc/mods/fabric-api.jar "$FABRIC_API_URL"
+          ls -lh /tmp/mc/mods
+
+      - name: Build add-on
+        run: |
+          chmod +x gradlew 2>/dev/null || true
+          if [ -x ./gradlew ]; then ./gradlew build --no-daemon; else gradle build --no-daemon; fi
+          JAR=$(ls build/libs/*.jar | grep -v -- '-sources.jar' | head -1)
+          cp "$JAR" /tmp/mc/mods/asdunions-assist.jar
+          ls -lh /tmp/mc/mods/asdunions-assist.jar
+
+      - name: Launch real Minecraft client under Xvfb
+        env:
+          ASD_TEST_MODE: '1'
+          SECONDS_TO_RUN: ${{ inputs.seconds }}
+        run: |
+          cat > /tmp/launch.py <<'PY'
+          import os, subprocess, uuid, sys
+          import minecraft_launcher_lib as mllib
+
+          mc_dir = '/tmp/mc'
+          version = '1.21.11'
+          loader = mllib.fabric.get_latest_loader_version()
+          print('Fabric loader', loader, flush=True)
+          mllib.fabric.install_fabric(version, mc_dir, loader_version=loader)
+          options = {
+              'username': 'AsdTestBot',
+              'uuid': str(uuid.uuid4()),
+              'token': '',
+              'launcherName': 'asd-ci',
+              'jvmArguments': ['-Xmx2G', '-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true'],
+          }
+          cmd = mllib.command.get_minecraft_command(version, mc_dir, options)
+          with open('/tmp/client.log', 'w') as log:
+              proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=mc_dir)
+              try:
+                  proc.wait(timeout=int(os.environ.get('SECONDS_TO_RUN', '90')))
+              except subprocess.TimeoutExpired:
+                  print('timeout reached, stopping client', flush=True)
+                  proc.terminate()
+                  try:
+                      proc.wait(timeout=20)
+                  except subprocess.TimeoutExpired:
+                      proc.kill()
+          print('client exit code', proc.returncode, flush=True)
+          PY
+          timeout 600s xvfb-run -a -s '-screen 0 1280x720x24' /tmp/mclvenv/bin/python /tmp/launch.py
+          echo "=== client log (filtered) ==="
+          grep -E "ASD-TEST|Meteor|AsdUnion|ERROR|Exception|Caused by" /tmp/client.log | tail -80 || true
+
+      - name: Assert add-on loaded
+        run: |
+          grep -q "ASD-TEST.*addon initialized" /tmp/client.log
+          if grep -q "Caused by: java.lang" /tmp/client.log; then
+            echo "Client crashed with a Java exception" >&2
+            exit 1
+          fi
+
+      - name: Upload client log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-client-log
+          path: /tmp/client.log
+          if-no-files-found: warn
