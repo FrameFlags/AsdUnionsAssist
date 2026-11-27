@@ -749,6 +749,7 @@ public class Mace extends Module {
 
         if (strafeTicks > 0) strafeTicks--;
 
+        updateDoublePop();
         updateElytraMacing();
         updateAutoSlam();
 
