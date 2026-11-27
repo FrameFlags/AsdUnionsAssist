@@ -81,6 +81,8 @@ public class Mace extends Module {
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final SettingGroup sgTargeting = settings.createGroup("Targeting");
+    private final SettingGroup sgBreach = settings.createGroup("Breach");
+    private final SettingGroup sgDensity = settings.createGroup("Density");
     private final SettingGroup sgDoublePop = settings.createGroup("Spear Mace Double Pop");
 
     private final Setting<Boolean> doublePopEnabled = sgDoublePop.add(new BoolSetting.Builder()
@@ -264,6 +266,58 @@ public class Mace extends Module {
         .build()
     );
 
+    private final Setting<Boolean> breachAimAssist = sgBreach.add(new BoolSetting.Builder()
+        .name("aim-assist")
+        .description("Ground hits: rotate onto the KillAura target in vanilla range if the swing would miss, then hit with the Breach mace.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<RotationMode> breachRotation = sgBreach.add(new EnumSetting.Builder<RotationMode>()
+        .name("rotation-mode")
+        .description("Breach aim assist rotation. Client turns your view; Silent only changes the server-facing angle.")
+        .defaultValue(RotationMode.Client)
+        .visible(breachAimAssist::get)
+        .build()
+    );
+
+    private final Setting<Double> breachReach = sgBreach.add(new DoubleSetting.Builder()
+        .name("reach")
+        .description("Maximum vanilla hit range for the Breach aim assist.")
+        .defaultValue(3.0)
+        .min(1.0)
+        .max(6.0)
+        .sliderRange(1.0, 5.0)
+        .visible(breachAimAssist::get)
+        .build()
+    );
+
+    private final Setting<Boolean> densityAimAssist = sgDensity.add(new BoolSetting.Builder()
+        .name("aim-assist")
+        .description("Slam hits: rotate onto the KillAura target in vanilla range if the swing would miss, then smash with the Density mace.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<RotationMode> densityRotation = sgDensity.add(new EnumSetting.Builder<RotationMode>()
+        .name("rotation-mode")
+        .description("Density aim assist rotation. Client turns your view; Silent only changes the server-facing angle.")
+        .defaultValue(RotationMode.Client)
+        .visible(densityAimAssist::get)
+        .build()
+    );
+
+    private final Setting<Double> densityReach = sgDensity.add(new DoubleSetting.Builder()
+        .name("reach")
+        .description("Maximum vanilla hit range for the Density aim assist.")
+        .defaultValue(3.5)
+        .min(1.0)
+        .max(6.0)
+        .sliderRange(1.0, 5.0)
+        .visible(densityAimAssist::get)
+        .build()
+    );
+
     private final Setting<RotationMode> rotationMode = sgTargeting.add(new EnumSetting.Builder<RotationMode>()
         .name("rotation-mode")
         .description("Silent rotates the server-facing camera only; Client also turns your view; None does not rotate.")
@@ -392,6 +446,11 @@ public class Mace extends Module {
         if (doublePopPhase == DoublePopPhase.CHARGING) return;
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
 
+        // Aim assist: check the KillAura look target first. If it is in vanilla
+        // hit range and the current swing would miss, rotate and issue our own
+        // attack so the correct mace is equipped before the attack packet.
+        if (handleAimAssist(event)) return;
+
         // Click only swaps (Breach on ground). Aiming and the slam hit are
         // performed by updateAutoSlam() once we are high enough to fall.
         if (slamOnHeight.get()) return;
@@ -432,6 +491,31 @@ public class Mace extends Module {
             }
             case None -> attack.run();
         }
+    }
+
+    private boolean handleAimAssist(DoAttackEvent event) {
+        boolean slam = canSmash();
+        boolean enabled = slam ? densityAimAssist.get() : breachAimAssist.get();
+        if (!enabled) return false;
+
+        RotationMode mode = slam ? densityRotation.get() : breachRotation.get();
+        double reach = slam ? densityReach.get() : breachReach.get();
+
+        Entity target = mc.crosshairTarget instanceof EntityHitResult hit && isValidTarget(hit.getEntity())
+            ? hit.getEntity()
+            : findTarget();
+        if (target == null || !isValidTarget(target)) return false;
+
+        double distance = target.getBoundingBox().distanceTo(mc.player.getEntityPos());
+        if (distance > reach) return false;
+
+        // If the crosshair ray already lands on this entity, the vanilla swing
+        // hits it - we only need the mace swap (handled by AttackEntityEvent).
+        if (mc.crosshairTarget instanceof EntityHitResult hit && hit.getEntity() == target) return false;
+
+        event.cancel();
+        strikeWithMode(target, mode, slam);
+        return true;
     }
 
     /** Direct crosshair hits: swap only, the vanilla attack already lands. */
@@ -736,11 +820,14 @@ public class Mace extends Module {
     // ── Swap lifecycle ────────────────────────────────────────────────────────
 
     private void performSwap(Entity target) {
+        performSwap(target, canSmash());
+    }
+
+    private void performSwap(Entity target, boolean slam) {
         if (mc.player == null) return;
         // A pending swap-back must never swallow the next hit's breach swap.
         if (awaitingBack) restoreOwnSlot();
 
-        boolean slam = canSmash();
         int slot = findMaceSlot(slam);
         if (slot == -1 || slot == mc.player.getInventory().getSelectedSlot()) return;
 
@@ -862,6 +949,30 @@ public class Mace extends Module {
     }
 
     /** Same rotation + callback + swap + attack sequence as a normal click. */
+    private void strikeWithMode(Entity target, RotationMode mode, boolean slam) {
+        double yaw = Rotations.getYaw(target);
+        double pitch = Rotations.getPitch(target, Target.Body);
+        armStrafe((float) yaw);
+
+        Runnable attack = () -> {
+            if (!isActive() || mc.player == null || mc.interactionManager == null) return;
+            if (!target.isAlive()) return;
+            performSwap(target, slam);
+            mc.interactionManager.attackEntity(mc.player, target);
+            mc.player.swingHand(Hand.MAIN_HAND);
+        };
+
+        switch (mode) {
+            case Silent -> Rotations.rotate(yaw, pitch, 100, true, attack);
+            case Client -> {
+                mc.player.setYaw((float) yaw);
+                mc.player.setPitch((float) pitch);
+                Rotations.rotate(yaw, pitch, 100, true, attack);
+            }
+            case None -> attack.run();
+        }
+    }
+
     private void strikeTarget(Entity target) {
         double yaw = Rotations.getYaw(target);
         double pitch = Rotations.getPitch(target, Target.Body);
