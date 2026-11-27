@@ -179,7 +179,7 @@ public class Spear extends Module {
         if (mc.crosshairTarget instanceof EntityHitResult hit && isValid(hit.getEntity())) {
             target = hit.getEntity();
         } else if (autoAim.get()) {
-            target = findTarget();
+            target = pickTarget();
         }
 
         lungeStrike(target);
@@ -198,7 +198,7 @@ public class Spear extends Module {
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
         if (mc.crosshairTarget instanceof EntityHitResult hit && isValid(hit.getEntity())) return;
 
-        Entity target = findTarget();
+        Entity target = pickTarget();
         if (target == null) return;
 
         int slot = findLungeSpearSlot();
@@ -241,7 +241,7 @@ public class Spear extends Module {
         if (mc.crosshairTarget instanceof EntityHitResult hit && isValid(hit.getEntity())) {
             target = hit.getEntity();
         } else if (autoAim.get()) {
-            target = findTarget();
+            target = pickTarget();
         }
 
         if (target != null) {
@@ -270,7 +270,7 @@ public class Spear extends Module {
         debug("lungeStrike: target=%s slot=%d", target == null ? "none" : target.getName().getString(), slot);
         if (slot == -1) return;
         if (target == null) {
-            swapToLungeSpear();
+            spearStrikeAir(slot);
             return;
         }
         spearStrike(target, slot);
@@ -329,6 +329,34 @@ public class Spear extends Module {
             awaitingBack = true;
             backTimer = swapBackDelay.get();
             debug("lunge jab sent from slot %d", spearSlot);
+        } finally {
+            striking = false;
+        }
+    }
+
+    /** A jab into the air still activates Lunge on a spear (no hit required). */
+    private void spearStrikeAir(int spearSlot) {
+        if (mc.player == null || mc.interactionManager == null) return;
+        if (!canLunge()) {
+            debug("air lunge skipped: %s", lungeBlockReason());
+            return;
+        }
+        striking = true;
+        try {
+            int original = mc.player.getInventory().getSelectedSlot();
+            clearSwap();
+            prevSlot = original;
+            if (original == spearSlot) {
+                int lowCooldown = findLowCooldownSlot();
+                debug("air jab: pre-swap to low cooldown slot %d", lowCooldown);
+                if (lowCooldown != -1 && lowCooldown != spearSlot) InvUtils.swap(lowCooldown, false);
+            }
+            InvUtils.swap(spearSlot, false);
+            mc.player.swingHand(Hand.MAIN_HAND);
+            if (neglectLungeHunger.get()) LungeHungerState.arm(150);
+            awaitingBack = true;
+            backTimer = swapBackDelay.get();
+            debug("air lunge jab from slot %d", spearSlot);
         } finally {
             striking = false;
         }
@@ -417,6 +445,32 @@ public class Spear extends Module {
                 bestLevel = level;
                 best = i;
             }
+        }
+        return best;
+    }
+
+    /** Crosshair target first, then the nearest living entity nearby. */
+    private Entity pickTarget() {
+        Entity target = findTarget();
+        if (target != null) return target;
+        if (!autoAim.get()) return null;
+        target = findLooseTarget();
+        debug("loose target fallback: %s", target == null ? "none" : target.getName().getString());
+        return target;
+    }
+
+    private Entity findLooseTarget() {
+        if (mc.player == null || mc.world == null) return null;
+        Box area = mc.player.getBoundingBox().expand(targetRange.get());
+        Entity best = null;
+        double bestDist = Double.POSITIVE_INFINITY;
+        for (Entity entity : mc.world.getOtherEntities(mc.player, area,
+            e -> !e.isSpectator() && e.canHit() && isValid(e))) {
+            if (!(entity instanceof LivingEntity living) || living.isDead()) continue;
+            double d = entity.distanceTo(mc.player);
+            if (d > targetRange.get() || d >= bestDist) continue;
+            bestDist = d;
+            best = entity;
         }
         return best;
     }
