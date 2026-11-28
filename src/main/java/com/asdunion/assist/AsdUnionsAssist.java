@@ -1,6 +1,7 @@
 package com.asdunion.assist;
 
 import com.asdunion.assist.modules.AutoLegitTotem;
+import com.asdunion.assist.modules.AutoTotem;
 import com.asdunion.assist.modules.FastXp;
 import com.asdunion.assist.modules.LocatorPlayerCoordinateCalculator;
 import com.asdunion.assist.modules.Mace;
