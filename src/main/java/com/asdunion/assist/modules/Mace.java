@@ -2,6 +2,7 @@ package com.asdunion.assist.modules;
 
 import com.asdunion.assist.AsdUnionsAssist;
 import com.asdunion.assist.utils.WebHitbox;
+import com.asdunion.spearaddon.Spear;
 import meteordevelopment.meteorclient.MeteorClient;
 import meteordevelopment.meteorclient.events.entity.player.AttackEntityEvent;
 import meteordevelopment.meteorclient.events.entity.player.DoAttackEvent;
@@ -18,6 +19,7 @@ import meteordevelopment.meteorclient.settings.KeybindSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Module;
+import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.Utils;
 import meteordevelopment.meteorclient.utils.misc.Keybind;
 import meteordevelopment.meteorclient.utils.entity.Target;
@@ -585,7 +587,7 @@ public class Mace extends Module {
 
     private enum MinRotationResetTiming { OnStart, OnSlowDown, Always }
 
-    private enum DoublePopPhase { IDLE, CHARGING, PRIMED }
+    private enum DoublePopPhase { IDLE, WAITING_SPEAR, BREACHED, DENSITY_PRIME, DENSITY_FIRE }
     private DoublePopPhase doublePopPhase = DoublePopPhase.IDLE;
     private Entity doublePopTarget;
     private float doublePopTargetHealth;
@@ -594,6 +596,7 @@ public class Mace extends Module {
     private int doublePopSwapBack;
     private int doublePopOriginalSlot = -1;
     private int doublePopMaceSlot = -1;
+    private int doublePopDensitySlot = -1;
     private boolean suppressSwap;
 
     private ElytraState elytraState = ElytraState.Idle;
@@ -661,7 +664,7 @@ public class Mace extends Module {
      */
     @EventHandler(priority = EventPriority.HIGH)
     private void onDoAttack(DoAttackEvent event) {
-        if (doublePopPhase == DoublePopPhase.CHARGING) return;
+        if (doublePopPhase != DoublePopPhase.IDLE) return;
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
 
         // Block the vanilla click before any other path can return early.
@@ -857,7 +860,7 @@ public class Mace extends Module {
 
     private void updateFallSpam() {
         if (fallSpamRemaining <= 0 || fallSpamTarget == null || mc.player == null) return;
-        if (doublePopPhase == DoublePopPhase.CHARGING) return;
+        if (doublePopPhase != DoublePopPhase.IDLE) return;
         if (mc.currentScreen != null) return;
         if (fallSpamTimer-- > 0) return;
         if (!fallSpamTarget.isAlive() || !webHittableForSlam(fallSpamTarget)) {
@@ -992,15 +995,17 @@ public class Mace extends Module {
         return best;
     }
 
-    /** Arm the sequence automatically when falling toward a valid target. */
-    private void startDoublePop() {
+    /** Arm only while the player is already holding a spear in attack mode. */
+    private void startTriplePop() {
         if (doublePopPhase != DoublePopPhase.IDLE || doublePopCooldownTicks > 0) return;
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
         if (!doublePopEnabled.get()) return;
-        // Only arm once the fall is actually a slam fall. Otherwise the module
-        // grabs the spear the moment you leave the ground and ruins the setup.
         if (mc.player.isOnGround() || mc.player.isGliding() || mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING)) return;
         if (!canSmash() || mc.player.fallDistance <= slamThreshold.get().floatValue()) return;
+
+        Spear spearModule = Modules.get().get(Spear.class);
+        if (spearModule == null || !spearModule.isActive()) return;
+        if (!mc.player.getMainHandStack().isIn(ItemTags.SPEARS)) return;
 
         Entity target = mc.crosshairTarget instanceof EntityHitResult hit && isValidTarget(hit.getEntity())
             ? hit.getEntity()
@@ -1010,27 +1015,53 @@ public class Mace extends Module {
         double distance = target.distanceTo(mc.player);
         if (distance < 2.0 || distance > doublePopRange.get()) return;
 
-        int spear = findSpearSlot();
-        int mace = findMaceSlot(true);
-        if (mace == -1) mace = findAnyMaceSlot();
-        if (spear == -1 || mace == -1) return;
-
-        doublePopOriginalSlot = mc.player.getInventory().getSelectedSlot();
-        if (!InvUtils.swap(spear, false)) {
-            doublePopOriginalSlot = -1;
-            return;
+        int breach = findMaceSlot(false);
+        int density = findMaceSlot(true);
+        if (breach == -1 || density == -1) return;
+        if (density == breach) {
+            int other = findOtherMaceSlot(breach);
+            if (other != -1) density = other;
         }
 
-        doublePopMaceSlot = mace;
+        doublePopOriginalSlot = mc.player.getInventory().getSelectedSlot();
+        doublePopMaceSlot = breach;
+        doublePopDensitySlot = density;
         doublePopTarget = target;
         doublePopTargetHealth = living.getHealth();
         doublePopTicks = 0;
-        doublePopPhase = DoublePopPhase.CHARGING;
-        info("Double pop armed: holding spear at " + target.getName().getString());
+        doublePopPhase = DoublePopPhase.WAITING_SPEAR;
+        info("Triple pop armed: waiting for the spear hit on " + target.getName().getString());
     }
 
-    /** Hold the spear use button until the charge attack lands, then swap+smash. */
-    private void updateDoublePop() {
+    /** Called by the Spear module at the moment its attack is sent. */
+    public static void onSpearAttack(Entity target) {
+        Mace mace = Modules.get().get(Mace.class);
+        if (mace != null) mace.handleSpearAttack(target);
+    }
+
+    private void handleSpearAttack(Entity target) {
+        if (doublePopPhase != DoublePopPhase.WAITING_SPEAR || target != doublePopTarget) return;
+        if (mc.player == null || mc.player.isOnGround() || !canSmash()
+            || !webHittable(doublePopTarget)) {
+            abortDoublePop();
+            return;
+        }
+        // Same tick as the spear attack: swap to Breach so the server still
+        // uses the spear's cached attack attributes while Breach strips armour.
+        performMaceStrike(doublePopMaceSlot, "Breach");
+        doublePopPhase = DoublePopPhase.BREACHED;
+    }
+
+    private int findOtherMaceSlot(int avoid) {
+        for (int i = 0; i < 9; i++) {
+            if (i == avoid) continue;
+            ItemStack stack = mc.player.getInventory().getStack(i);
+            if (!stack.isEmpty() && stack.getItem() instanceof MaceItem) return i;
+        }
+        return -1;
+    }
+
+    private void updateTriplePop() {
         if (mc.player == null || mc.interactionManager == null) {
             resetDoublePop();
             return;
@@ -1039,58 +1070,62 @@ public class Mace extends Module {
         if (doublePopCooldownTicks > 0) doublePopCooldownTicks--;
 
         if (doublePopPhase == DoublePopPhase.IDLE) {
-            if (doublePopEnabled.get()) startDoublePop();
+            startTriplePop();
             if (doublePopPhase != DoublePopPhase.IDLE) return;
             if (doublePopSwapBack > 0 && --doublePopSwapBack == 0) {
                 if (doublePopOriginalSlot != -1) InvUtils.swap(doublePopOriginalSlot, false);
                 doublePopOriginalSlot = -1;
                 doublePopMaceSlot = -1;
+                doublePopDensitySlot = -1;
             }
-            return;
-        }
-
-        if (doublePopPhase == DoublePopPhase.PRIMED) {
-            // Never carry a stale primed smash into a later airborne window.
-            if (mc.player.isOnGround() || !canSmash()
-                || doublePopTarget == null || !doublePopTarget.isAlive()
-                || doublePopTarget.distanceTo(mc.player) > doublePopRange.get() + 2.0
-                || ++doublePopTicks > doublePopTimeout.get()) {
-                abortDoublePop();
-                return;
-            }
-            performDoublePopStrike();
             return;
         }
 
         doublePopTicks++;
-        if (doublePopTicks > doublePopTimeout.get() || doublePopTarget == null
-            || !doublePopTarget.isAlive()
-            || doublePopTarget.distanceTo(mc.player) > doublePopRange.get() + 2.0) {
+        boolean targetGone = doublePopTarget == null || !doublePopTarget.isAlive()
+            || doublePopTarget.distanceTo(mc.player) > doublePopRange.get() + 2.0;
+        if (doublePopTicks > doublePopTimeout.get() || targetGone
+            || !doublePopEnabled.get()) {
             abortDoublePop();
             return;
         }
 
-        // Holding use is what triggers the spear's automatic charge attack.
-        mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
+        if (doublePopPhase == DoublePopPhase.WAITING_SPEAR) return;
 
-        float health = doublePopTarget instanceof LivingEntity living ? living.getHealth() : 0;
-        if (health < doublePopTargetHealth - 0.01f) {
-            // Prime the mace one tick before the smash. Swapping in the same
-            // tick as the attack cancels the spear charge and leaves the
-            // server with stale attack attributes.
+        if (doublePopPhase == DoublePopPhase.BREACHED) {
+            // Prime Density one tick before its hit so the server caches
+            // Density's own attack attributes.
             suppressSwap = true;
-            InvUtils.swap(doublePopMaceSlot, false);
+            InvUtils.swap(doublePopDensitySlot, false);
             suppressSwap = false;
-            doublePopPhase = DoublePopPhase.PRIMED;
+            doublePopPhase = DoublePopPhase.DENSITY_PRIME;
+            return;
         }
+
+        if (doublePopPhase == DoublePopPhase.DENSITY_PRIME) {
+            if (mc.player.isOnGround() || !canSmash()) {
+                abortDoublePop();
+                return;
+            }
+            doublePopPhase = DoublePopPhase.DENSITY_FIRE;
+            return;
+        }
+
+        performMaceStrike(doublePopDensitySlot, "Density");
+        slamStruck = true;
+        doublePopSwapBack = 2;
+        doublePopCooldownTicks = doublePopCooldown.get();
+        doublePopPhase = DoublePopPhase.IDLE;
+        doublePopTarget = null;
+        info("Triple pop complete");
     }
 
-    /** Swap to the mace and attack in the SAME tick - that is the attribute swap. */
-    private void performDoublePopStrike() {
+    private void performMaceStrike(int slot, String label) {
         if (mc.player == null || mc.interactionManager == null || doublePopTarget == null) return;
-        if (!webHittable(doublePopTarget)) {
-            abortDoublePop();
-            return;
+        if (slot != mc.player.getInventory().getSelectedSlot()) {
+            suppressSwap = true;
+            InvUtils.swap(slot, false);
+            suppressSwap = false;
         }
 
         Vec3d webPoint = webAimPoint(doublePopTarget);
@@ -1108,13 +1143,7 @@ public class Mace extends Module {
 
         mc.player.setYaw(oldYaw);
         mc.player.setPitch(oldPitch);
-
-        slamStruck = true;
-        doublePopSwapBack = 2;
-        doublePopCooldownTicks = doublePopCooldown.get();
-        doublePopPhase = DoublePopPhase.IDLE;
-        doublePopTarget = null;
-        info("Double pop: mace smash fired");
+        info("Triple pop: " + label + " mace hit");
     }
 
     private void abortDoublePop() {
@@ -1130,6 +1159,7 @@ public class Mace extends Module {
         doublePopSwapBack = 0;
         doublePopOriginalSlot = -1;
         doublePopMaceSlot = -1;
+        doublePopDensitySlot = -1;
     }
 
     private int findSpearSlot() {
@@ -1184,7 +1214,7 @@ public class Mace extends Module {
         if (strafeTicks > 0) strafeTicks--;
         updateFallSpam();
 
-        updateDoublePop();
+        updateTriplePop();
         updateElytraMacing();
         updateAutoSlam();
 

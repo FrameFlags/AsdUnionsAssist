@@ -1,6 +1,7 @@
 package com.asdunion.spearaddon;
 
 import com.asdunion.assist.AsdUnionsAssist;
+import com.asdunion.assist.modules.Mace;
 import meteordevelopment.meteorclient.MeteorClient;
 import meteordevelopment.meteorclient.events.entity.player.AttackEntityEvent;
 import meteordevelopment.meteorclient.events.entity.player.InteractItemEvent;
@@ -377,6 +378,7 @@ public class Spear extends Module {
             mc.interactionManager.attackEntity(mc.player, target);
         }
         mc.player.swingHand(Hand.MAIN_HAND);
+        if (target != null) Mace.onSpearAttack(target);
     }
 
     /** Empty hand is the cleanest pre-swap; failing that a consumable with no cooldown. */
