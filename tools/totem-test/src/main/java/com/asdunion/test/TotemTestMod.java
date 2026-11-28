@@ -29,6 +29,7 @@ public class TotemTestMod implements DedicatedServerModInitializer {
 
     @Override
     public void onInitializeServer() {
+        log("server harness initialized");
         ServerTickEvents.END_SERVER_TICK.register(this::tick);
     }
 
