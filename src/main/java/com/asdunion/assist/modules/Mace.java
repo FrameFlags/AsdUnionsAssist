@@ -79,6 +79,7 @@ public class Mace extends Module {
     private enum ElytraState {
         Idle,
         Dropping,
+        Diving,
         WaitingOutcome,
         Rescuing
     }
@@ -553,8 +554,8 @@ public class Mace extends Module {
 
     private final Setting<Double> diveSpeed = sgElytra.add(new DoubleSetting.Builder()
         .name("dive-speed")
-        .description("Downward speed needed before dropping the elytra and slamming.")
-        .defaultValue(12.0)
+        .description("Vertical separation from the target needed before dropping the elytra.")
+        .defaultValue(6.0)
         .min(0).max(40).sliderRange(0, 30)
         .build()
     );
@@ -633,6 +634,7 @@ public class Mace extends Module {
     private boolean elytraAttackConfirmed;
     private int elytraSpamLeft;
     private int elytraSpamTimer;
+    private boolean elytraDropped;
     private ItemStack savedChest;
     private boolean chestEquipped;
     private boolean rescueThrown;
@@ -1307,20 +1309,40 @@ public class Mace extends Module {
                 if (elytraRockets.get() && elytraTicks % Math.max(1, rocketDelay.get()) == 0) {
                     fireElytraRocket();
                 }
-                boolean fastEnough = -mc.player.getVelocity().y * 20 >= diveSpeed.get();
-                boolean inReach = elytraTarget.distanceTo(mc.player) <= doublePopRange.get() + 1.0;
-                boolean opportunity = inReach && webHittable(elytraTarget)
-                    && (fastEnough || (elytraTicks >= 20 && !mc.player.isGliding()
-                        && mc.player.fallDistance > slamThreshold.get()));
-                if (opportunity) {
+                // Stop gliding while there is still enough height to build a
+                // real smash. The strike itself happens later, in Diving.
+                boolean closeEnough = elytraTarget.distanceTo(mc.player) <= doublePopRange.get() + 6.0
+                    || elytraTicks >= 40;
+                boolean height = mc.player.getY() - elytraTarget.getY() >= diveSpeed.get();
+                if (closeEnough && height) {
                     if (!dropElytraNow()) {
-                        mc.player.networkHandler.sendPacket(new ClientCommandC2SPacket(
-                            mc.player, ClientCommandC2SPacket.Mode.START_FALL_FLYING));
+                        // Without a chestplate swap we cannot end server-side glide.
+                        finishElytra();
+                        return;
                     }
+                    elytraDropped = true;
+                    elytraAttackConfirmed = false;
+                    elytraTicks = 0;
+                    elytraState = ElytraState.Diving;
+                }
+            }
+            case Diving -> {
+                elytraTicks++;
+                if (elytraTarget == null || !elytraTarget.isAlive()) {
+                    finishElytra();
+                    return;
+                }
+                elytraAimAt(elytraTarget);
+                boolean inReach = elytraTarget.distanceTo(mc.player) <= doublePopRange.get();
+                boolean falling = !mc.player.isOnGround() && !mc.player.isGliding()
+                    && mc.player.fallDistance > slamThreshold.get();
+                if (inReach && falling) {
                     elytraAttackConfirmed = false;
                     elytraTicks = 0;
                     elytraState = ElytraState.WaitingOutcome;
                     elytraStrike(elytraTarget);
+                } else if (mc.player.isOnGround() || elytraTicks > 120) {
+                    finishElytra();
                 }
             }
             case WaitingOutcome -> {
@@ -1396,17 +1418,22 @@ public class Mace extends Module {
     }
 
     /** Same-tick look + attribute swap + mace hit, aimed at the diving target. */
-    private void elytraStrike(Entity target) {
-        if (target == null || !target.isAlive() || mc.interactionManager == null) return;
+    private void elytraAimAt(Entity target) {
+        if (target == null || mc.player == null) return;
         Vec3d aim = webAimPoint(target);
         float yaw = (float) (aim != null ? Rotations.getYaw(aim) : Rotations.getYaw(target));
         float pitch = (float) (aim != null ? Rotations.getPitch(aim) : Rotations.getPitch(target, Target.Body));
-        float oldYaw = mc.player.getYaw();
-        float oldPitch = mc.player.getPitch();
         mc.player.setYaw(yaw);
         mc.player.setPitch(pitch);
         mc.player.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(
             yaw, pitch, mc.player.isOnGround(), mc.player.horizontalCollision));
+    }
+
+    private void elytraStrike(Entity target) {
+        if (target == null || !target.isAlive() || mc.interactionManager == null) return;
+        float oldYaw = mc.player.getYaw();
+        float oldPitch = mc.player.getPitch();
+        elytraAimAt(target);
 
         if (elytraHitMode.get() == ElytraHitMode.DensitySpam) {
             int density = findMaceSlot(true);
@@ -1665,6 +1692,7 @@ public class Mace extends Module {
         elytraTarget = null;
         elytraTicks = 0;
         elytraAttackConfirmed = false;
+        elytraDropped = false;
         elytraSpamLeft = 0;
         elytraSpamTimer = 0;
     }
