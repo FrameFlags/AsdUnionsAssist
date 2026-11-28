@@ -635,6 +635,7 @@ public class Mace extends Module {
     private int elytraSpamLeft;
     private int elytraSpamTimer;
     private boolean elytraDropped;
+    private boolean elytraWeaponPrimed;
     private ItemStack savedChest;
     private boolean chestEquipped;
     private boolean rescueThrown;
@@ -1320,6 +1321,19 @@ public class Mace extends Module {
                         finishElytra();
                         return;
                     }
+                    elytraDropped = true;
+                    elytraAttackConfirmed = false;
+                    elytraTicks = 0;
+                    elytraState = ElytraState.Diving;
+                }
+            }
+            case Diving -> {
+                elytraTicks++;
+                if (elytraTarget == null || !elytraTarget.isAlive()) {
+                    finishElytra();
+                    return;
+                }
+                if (!elytraWeaponPrimed) {
                     if (elytraHitMode.get() == ElytraHitMode.DensitySpam) {
                         int density = findMaceSlot(true);
                         if (density == -1) density = findAnyMaceSlot();
@@ -1334,16 +1348,8 @@ public class Mace extends Module {
                         InvUtils.swap(density, false);
                         suppressSwap = false;
                     }
-                    elytraDropped = true;
-                    elytraAttackConfirmed = false;
+                    elytraWeaponPrimed = true;
                     elytraTicks = 0;
-                    elytraState = ElytraState.Diving;
-                }
-            }
-            case Diving -> {
-                elytraTicks++;
-                if (elytraTarget == null || !elytraTarget.isAlive()) {
-                    finishElytra();
                     return;
                 }
                 elytraAimAt(elytraTarget);
@@ -1693,6 +1699,7 @@ public class Mace extends Module {
         elytraTicks = 0;
         elytraAttackConfirmed = false;
         elytraDropped = false;
+        elytraWeaponPrimed = false;
         elytraSpamLeft = 0;
         elytraSpamTimer = 0;
     }
