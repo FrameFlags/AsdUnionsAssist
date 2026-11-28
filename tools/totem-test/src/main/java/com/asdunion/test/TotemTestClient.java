@@ -14,6 +14,7 @@ public class TotemTestClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        System.out.println("[TOTEM-TEST-CLIENT] init, ASD_CONNECT_TEST=" + (System.getenv("ASD_CONNECT_TEST") != null));
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
     }
 
@@ -21,6 +22,7 @@ public class TotemTestClient implements ClientModInitializer {
         if (tried || System.getenv("ASD_CONNECT_TEST") == null) return;
         if (mc.world != null || mc.player != null) return;
         tried = true;
+        System.out.println("[TOTEM-TEST-CLIENT] connecting to CI server");
         mc.execute(() -> ConnectScreen.connect(
             new TitleScreen(),
             mc,

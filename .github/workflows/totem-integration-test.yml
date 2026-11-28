@@ -132,7 +132,7 @@ jobs:
           PY
           timeout 300s xvfb-run -a -s '-screen 0 1280x720x24' /tmp/mclvenv/bin/python /tmp/launch_client.py
           echo '=== client log (filtered) ==='
-          grep -iE "ASD-TEST|AutoTotem|ERROR|Exception" /tmp/client.log | tail -40 || true
+          grep -iE "ASD-TEST|AutoTotem|TOTEM-TEST-CLIENT|ERROR|Exception" /tmp/client.log | tail -40 || true
           echo '=== server log (filtered) ==='
           grep -iE "TOTEM-TEST|ERROR|Exception" /tmp/server.log | tail -60 || true
           echo '=== results ==='
