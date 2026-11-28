@@ -19,6 +19,11 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Set up Gradle 9.5.0
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.5.0"
+
       - name: Install launcher dependencies
         run: |
           sudo apt-get update
@@ -28,8 +33,7 @@ jobs:
 
       - name: Build add-on
         run: |
-          chmod +x gradlew
-          ./gradlew build --no-daemon
+          gradle build --no-daemon
           JAR=$(find build/libs -name '*.jar' | grep -v sources | head -1)
           mkdir -p /tmp/mc/mods
           cp "$JAR" /tmp/mc/mods/asdunions-assist.jar
