@@ -35,6 +35,7 @@ public class TotemTestMod implements DedicatedServerModInitializer {
     private void tick(MinecraftServer server) {
         if (finished) return;
         ServerPlayerEntity player = server.getPlayerManager().getPlayer(PLAYER);
+        if (ticks % 200 == 0) log("tick " + ticks + " player=" + (player != null));
         if (player == null) return;
 
         if (!setup) {
