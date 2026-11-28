@@ -531,6 +531,7 @@ public class Mace extends Module {
     private boolean rotActive;
     private double rotCurrentYaw, rotCurrentPitch, rotTargetYaw, rotTargetPitch;
     private int rotTick;
+    private double rotPrevYawDiff, rotPrevPitchDiff;
     private boolean rotClientSide;
     private Runnable rotAttack;
 
@@ -1140,6 +1141,8 @@ public class Mace extends Module {
     /** Polar KillAura rotation pipeline: randomized per-tick turn speed, no instant snap. */
     private void requestRotation(double yaw, double pitch, RotationMode mode, Runnable attack) {
         if (mc.player == null) return;
+        if (rotActive && Math.abs(MathHelper.wrapDegrees(yaw - rotTargetYaw)) < 1.0
+            && Math.abs(pitch - rotTargetPitch) < 1.0) return;
         if (!polarRotations.get() || mode == RotationMode.None) {
             applyImmediateRotation(yaw, pitch, mode, attack);
             return;
@@ -1161,6 +1164,8 @@ public class Mace extends Module {
         rotTargetYaw = yaw;
         rotTargetPitch = pitch;
         rotTick = 0;
+        rotPrevYawDiff = Math.abs(MathHelper.wrapDegrees(yaw - rotCurrentYaw));
+        rotPrevPitchDiff = Math.abs(pitch - rotCurrentPitch);
         rotClientSide = mode == RotationMode.Client;
         rotAttack = attack;
         rotActive = true;
@@ -1200,16 +1205,26 @@ public class Mace extends Module {
 
         double yawStep = ThreadLocalRandom.current().nextDouble(yawMin, Math.max(yawMin + 0.001, yawMax));
         double pitchStep = ThreadLocalRandom.current().nextDouble(pitchMin, Math.max(pitchMin + 0.001, pitchMax));
+        if (legitimize.get()) {
+            yawStep *= ThreadLocalRandom.current().nextDouble(0.9, 1.1);
+            pitchStep *= ThreadLocalRandom.current().nextDouble(0.97, 1.03);
+        }
 
-        rotCurrentYaw += Math.abs(yawDiff) <= yawStep ? yawDiff : Math.signum(yawDiff) * yawStep;
-        rotCurrentPitch += Math.abs(pitchDiff) <= pitchStep ? pitchDiff : Math.signum(pitchDiff) * pitchStep;
-        rotCurrentPitch = MathHelper.clamp(rotCurrentPitch, -90, 90);
+        rotCurrentYaw = MathHelper.wrapDegrees(rotCurrentYaw
+            + (Math.abs(yawDiff) <= yawStep ? yawDiff : Math.signum(yawDiff) * yawStep));
+        rotCurrentPitch = MathHelper.clamp(rotCurrentPitch
+            + (Math.abs(pitchDiff) <= pitchStep ? pitchDiff : Math.signum(pitchDiff) * pitchStep), -90, 90);
 
         Rotations.rotate(rotCurrentYaw, rotCurrentPitch, 1, rotClientSide, () -> {});
 
         double remainingYaw = Math.abs(MathHelper.wrapDegrees(rotTargetYaw - rotCurrentYaw));
         double remainingPitch = Math.abs(rotTargetPitch - rotCurrentPitch);
         boolean slowEnough = remainingYaw <= angleResetDifference.get() && remainingPitch <= angleResetDifference.get();
+        boolean slowingDown = remainingYaw <= rotPrevYawDiff && remainingPitch <= rotPrevPitchDiff
+            && (remainingYaw <= minRotationDifference.get() || remainingPitch <= minRotationDifference.get());
+        rotPrevYawDiff = remainingYaw;
+        rotPrevPitchDiff = remainingPitch;
+        if (minRotationTiming.get() == MinRotationResetTiming.OnSlowDown && slowingDown) slowEnough = true;
         if (minRotationTiming.get() == MinRotationResetTiming.Always && slowEnough) {
             rotActive = false;
             Runnable attack = rotAttack;
