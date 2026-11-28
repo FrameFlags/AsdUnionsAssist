@@ -58,6 +58,7 @@ import net.minecraft.util.math.Vec3d;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.Set;
 
 public class Mace extends Module {
@@ -85,6 +86,7 @@ public class Mace extends Module {
     private final SettingGroup sgBreach = settings.createGroup("Breach");
     private final SettingGroup sgDensity = settings.createGroup("Density");
     private final SettingGroup sgDoublePop = settings.createGroup("Spear Mace Double Pop");
+    private final SettingGroup sgRotations = settings.createGroup("Rotations (Polar KillAura)");
 
     private final Setting<Boolean> doublePopEnabled = sgDoublePop.add(new BoolSetting.Builder()
         .name("double-pop")
@@ -118,6 +120,118 @@ public class Mace extends Module {
         .defaultValue(40)
         .min(10)
         .max(120)
+        .build()
+    );
+
+    private final Setting<Boolean> polarRotations = sgRotations.add(new BoolSetting.Builder()
+        .name("rotations")
+        .description("Polar KillAura: use the same smooth rotation pipeline instead of snapping instantly.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Boolean> applyServerSide = sgRotations.add(new BoolSetting.Builder()
+        .name("apply-server-side")
+        .description("Polar KillAura ApplyServerSide: send the smoothed rotation to the server.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Boolean> simulateShortStop = sgRotations.add(new BoolSetting.Builder()
+        .name("simulate-short-stop")
+        .description("Polar KillAura SimulateShortStop: briefly pause rotations to mimic a short stop.")
+        .defaultValue(false)
+        .build()
+    );
+
+    private final Setting<Boolean> keepRotation = sgRotations.add(new BoolSetting.Builder()
+        .name("keep-rotation")
+        .description("Polar KillAura KeepRotation: keep the final rotation for reset-ticks after the hit.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Integer> resetTicks = sgRotations.add(new IntSetting.Builder()
+        .name("reset-ticks")
+        .description("Polar KillAura ResetTicks: ticks to hold the final rotation.")
+        .defaultValue(3)
+        .min(1)
+        .max(20)
+        .sliderRange(1, 20)
+        .build()
+    );
+
+    private final Setting<Boolean> legitimize = sgRotations.add(new BoolSetting.Builder()
+        .name("legitimize")
+        .description("Polar KillAura Legitimize: keep turn speeds inside human-plausible limits.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Double> horizontalMin = sgRotations.add(new DoubleSetting.Builder()
+        .name("horizontal-angle-change-min")
+        .description("Polar KillAura HorizontalAngleChange minimum degrees per tick.")
+        .defaultValue(34.275642)
+        .min(1)
+        .max(180)
+        .sliderRange(1, 180)
+        .build()
+    );
+
+    private final Setting<Double> horizontalMax = sgRotations.add(new DoubleSetting.Builder()
+        .name("horizontal-angle-change-max")
+        .description("Polar KillAura HorizontalAngleChange maximum degrees per tick.")
+        .defaultValue(53.782055)
+        .min(1)
+        .max(180)
+        .sliderRange(1, 180)
+        .build()
+    );
+
+    private final Setting<Double> verticalMin = sgRotations.add(new DoubleSetting.Builder()
+        .name("vertical-angle-change-min")
+        .description("Polar KillAura VerticalAngleChange minimum degrees per tick.")
+        .defaultValue(31.98077)
+        .min(1)
+        .max(180)
+        .sliderRange(1, 180)
+        .build()
+    );
+
+    private final Setting<Double> verticalMax = sgRotations.add(new DoubleSetting.Builder()
+        .name("vertical-angle-change-max")
+        .description("Polar KillAura VerticalAngleChange maximum degrees per tick.")
+        .defaultValue(61.814102)
+        .min(1)
+        .max(180)
+        .sliderRange(1, 180)
+        .build()
+    );
+
+    private final Setting<Double> angleResetDifference = sgRotations.add(new DoubleSetting.Builder()
+        .name("angle-reset-difference")
+        .description("Polar KillAura AngleResetDifference: finish rotating when within this many degrees.")
+        .defaultValue(3.4615386)
+        .min(0.1)
+        .max(180)
+        .sliderRange(0.1, 45)
+        .build()
+    );
+
+    private final Setting<Double> minRotationDifference = sgRotations.add(new DoubleSetting.Builder()
+        .name("min-rotation-difference")
+        .description("Polar KillAura MinRotationDifference: ignore micro-rotations below this angle.")
+        .defaultValue(2.0124223)
+        .min(0)
+        .max(20)
+        .sliderRange(0, 20)
+        .build()
+    );
+
+    private final Setting<MinRotationResetTiming> minRotationTiming = sgRotations.add(new EnumSetting.Builder<MinRotationResetTiming>()
+        .name("min-rotation-reset-timing")
+        .description("Polar KillAura MinRotationDifferenceResetTiming.")
+        .defaultValue(MinRotationResetTiming.OnSlowDown)
         .build()
     );
 
@@ -184,7 +298,6 @@ public class Mace extends Module {
         .min(0)
         .max(20)
         .sliderRange(0, 20)
-        .visible(postLandingSlam::get)
         .build()
     );
 
@@ -204,7 +317,6 @@ public class Mace extends Module {
         .min(1)
         .max(12)
         .sliderRange(1, 8)
-        .visible(() -> autoTarget.get() || alwaysHit.get())
         .build()
     );
 
@@ -215,7 +327,6 @@ public class Mace extends Module {
         .min(5)
         .max(180)
         .sliderRange(5, 180)
-        .visible(() -> autoTarget.get() || alwaysHit.get())
         .build()
     );
 
@@ -226,7 +337,6 @@ public class Mace extends Module {
         .min(0)
         .max(1)
         .sliderRange(0, 1)
-        .visible(() -> autoTarget.get() || alwaysHit.get())
         .build()
     );
 
@@ -234,7 +344,6 @@ public class Mace extends Module {
         .name("through-walls")
         .description("Allow auto-targeting entities hidden behind blocks.")
         .defaultValue(false)
-        .visible(() -> autoTarget.get() || alwaysHit.get())
         .build()
     );
 
@@ -266,7 +375,6 @@ public class Mace extends Module {
         .name("target-priority")
         .description("How to choose between multiple candidates: closest to crosshair, closest distance, or weighted.")
         .defaultValue(TargetPriority.Direction)
-        .visible(() -> autoTarget.get() || alwaysHit.get())
         .build()
     );
 
@@ -302,7 +410,6 @@ public class Mace extends Module {
         .name("rotation-mode")
         .description("Breach aim assist rotation. Client turns your view; Silent only changes the server-facing angle.")
         .defaultValue(RotationMode.Client)
-        .visible(breachAimAssist::get)
         .build()
     );
 
@@ -313,7 +420,6 @@ public class Mace extends Module {
         .min(1.0)
         .max(6.0)
         .sliderRange(1.0, 5.0)
-        .visible(breachAimAssist::get)
         .build()
     );
 
@@ -328,7 +434,6 @@ public class Mace extends Module {
         .name("rotation-mode")
         .description("Density aim assist rotation. Client turns your view; Silent only changes the server-facing angle.")
         .defaultValue(RotationMode.Client)
-        .visible(densityAimAssist::get)
         .build()
     );
 
@@ -339,7 +444,6 @@ public class Mace extends Module {
         .min(1.0)
         .max(6.0)
         .sliderRange(1.0, 5.0)
-        .visible(densityAimAssist::get)
         .build()
     );
 
@@ -347,7 +451,6 @@ public class Mace extends Module {
         .name("rotation-mode")
         .description("Silent rotates the server-facing camera only; Client also turns your view; None does not rotate.")
         .defaultValue(RotationMode.Silent)
-        .visible(() -> autoTarget.get() || alwaysHit.get())
         .build()
     );
 
@@ -362,7 +465,6 @@ public class Mace extends Module {
         .name("strict")
         .description("Polar config: KillAura Strict false. Keep off for the silent strafe correction.")
         .defaultValue(false)
-        .visible(strafe::get)
         .build()
     );
 
@@ -377,7 +479,6 @@ public class Mace extends Module {
         .name("elytra-chestplate-swap")
         .description("At the slam point equip a chestplate to stop gliding, hit, then re-equip the elytra and cancel fall damage.")
         .defaultValue(true)
-        .visible(elytraMacing::get)
         .build()
     );
 
@@ -385,7 +486,6 @@ public class Mace extends Module {
         .name("wind-charge-rescue")
         .description("If the elytra mace hit fails, throw a Wind Charge at the ground to cancel fall damage.")
         .defaultValue(true)
-        .visible(elytraMacing::get)
         .build()
     );
 
@@ -396,7 +496,6 @@ public class Mace extends Module {
         .min(0)
         .max(20)
         .sliderRange(0, 20)
-        .visible(() -> elytraMacing.get() && windChargeRescue.get())
         .build()
     );
 
@@ -406,6 +505,8 @@ public class Mace extends Module {
     private int prevSlot = -1;
     private int backTimer;
     private boolean awaitingBack;
+
+    private enum MinRotationResetTiming { OnStart, OnSlowDown, Always }
 
     private enum DoublePopPhase { IDLE, CHARGING }
     private DoublePopPhase doublePopPhase = DoublePopPhase.IDLE;
@@ -426,6 +527,12 @@ public class Mace extends Module {
     private ItemStack savedChest;
     private boolean chestEquipped;
     private boolean rescueThrown;
+
+    private boolean rotActive;
+    private double rotCurrentYaw, rotCurrentPitch, rotTargetYaw, rotTargetPitch;
+    private int rotTick;
+    private boolean rotClientSide;
+    private Runnable rotAttack;
 
     private float strafeYaw;
     private int strafeTicks;
@@ -448,6 +555,8 @@ public class Mace extends Module {
         resetFallTracking();
         resetElytra();
         strafeTicks = 0;
+        rotActive = false;
+        rotAttack = null;
         resetDoublePop();
     }
 
@@ -515,15 +624,7 @@ public class Mace extends Module {
             mc.player.swingHand(Hand.MAIN_HAND);
         };
 
-        switch (rotationMode.get()) {
-            case Silent -> Rotations.rotate(yaw, pitch, 100, true, attack);
-            case Client -> {
-                mc.player.setYaw((float) yaw);
-                mc.player.setPitch((float) pitch);
-                Rotations.rotate(yaw, pitch, 100, true, attack);
-            }
-            case None -> attack.run();
-        }
+        requestRotation(yaw, pitch, rotationMode.get(), attack);
     }
 
     private boolean handleAimAssist(DoAttackEvent event) {
@@ -1036,6 +1137,95 @@ public class Mace extends Module {
         }
     }
 
+    /** Polar KillAura rotation pipeline: randomized per-tick turn speed, no instant snap. */
+    private void requestRotation(double yaw, double pitch, RotationMode mode, Runnable attack) {
+        if (mc.player == null) return;
+        if (!polarRotations.get() || mode == RotationMode.None) {
+            applyImmediateRotation(yaw, pitch, mode, attack);
+            return;
+        }
+
+        double currentYaw = applyServerSide.get() ? Rotations.serverYaw : mc.player.getYaw();
+        double currentPitch = applyServerSide.get() ? Rotations.serverPitch : mc.player.getPitch();
+        double yawDiff = Math.abs(MathHelper.wrapDegrees(yaw - currentYaw));
+        double pitchDiff = Math.abs(pitch - currentPitch);
+
+        if (minRotationTiming.get() == MinRotationResetTiming.OnStart
+            && yawDiff < minRotationDifference.get() && pitchDiff < minRotationDifference.get()) {
+            applyImmediateRotation(yaw, pitch, mode, attack);
+            return;
+        }
+
+        rotCurrentYaw = currentYaw;
+        rotCurrentPitch = currentPitch;
+        rotTargetYaw = yaw;
+        rotTargetPitch = pitch;
+        rotTick = 0;
+        rotClientSide = mode == RotationMode.Client;
+        rotAttack = attack;
+        rotActive = true;
+    }
+
+    private void applyImmediateRotation(double yaw, double pitch, RotationMode mode, Runnable attack) {
+        switch (mode) {
+            case Silent -> Rotations.rotate(yaw, pitch, 100, true, attack);
+            case Client -> {
+                mc.player.setYaw((float) yaw);
+                mc.player.setPitch((float) pitch);
+                Rotations.rotate(yaw, pitch, 100, true, attack);
+            }
+            case None -> attack.run();
+        }
+    }
+
+    @EventHandler
+    private void onPolarRotationTick(TickEvent.Pre event) {
+        if (!rotActive || mc.player == null) return;
+        rotTick++;
+
+        // SimulateShortStop: hold rotation still on some ticks, like FDP.
+        if (simulateShortStop.get() && rotTick % 5 == 0) return;
+
+        double yawDiff = MathHelper.wrapDegrees(rotTargetYaw - rotCurrentYaw);
+        double pitchDiff = rotTargetPitch - rotCurrentPitch;
+
+        double yawMin = Math.min(horizontalMin.get(), horizontalMax.get());
+        double yawMax = Math.max(horizontalMin.get(), horizontalMax.get());
+        double pitchMin = Math.min(verticalMin.get(), verticalMax.get());
+        double pitchMax = Math.max(verticalMin.get(), verticalMax.get());
+        if (legitimize.get()) {
+            yawMax = Math.min(yawMax, 180);
+            pitchMax = Math.min(pitchMax, 180);
+        }
+
+        double yawStep = ThreadLocalRandom.current().nextDouble(yawMin, Math.max(yawMin + 0.001, yawMax));
+        double pitchStep = ThreadLocalRandom.current().nextDouble(pitchMin, Math.max(pitchMin + 0.001, pitchMax));
+
+        rotCurrentYaw += Math.abs(yawDiff) <= yawStep ? yawDiff : Math.signum(yawDiff) * yawStep;
+        rotCurrentPitch += Math.abs(pitchDiff) <= pitchStep ? pitchDiff : Math.signum(pitchDiff) * pitchStep;
+        rotCurrentPitch = MathHelper.clamp(rotCurrentPitch, -90, 90);
+
+        Rotations.rotate(rotCurrentYaw, rotCurrentPitch, 1, rotClientSide, () -> {});
+
+        double remainingYaw = Math.abs(MathHelper.wrapDegrees(rotTargetYaw - rotCurrentYaw));
+        double remainingPitch = Math.abs(rotTargetPitch - rotCurrentPitch);
+        boolean slowEnough = remainingYaw <= angleResetDifference.get() && remainingPitch <= angleResetDifference.get();
+        if (minRotationTiming.get() == MinRotationResetTiming.Always && slowEnough) {
+            rotActive = false;
+            Runnable attack = rotAttack;
+            rotAttack = null;
+            Rotations.rotate(rotTargetYaw, rotTargetPitch, 1, rotClientSide, attack);
+            return;
+        }
+        if (slowEnough || rotTick > 60) {
+            rotActive = false;
+            Runnable attack = rotAttack;
+            rotAttack = null;
+            int hold = Math.max(1, keepRotation.get() ? resetTicks.get() : 1);
+            Rotations.rotate(rotTargetYaw, rotTargetPitch, hold, rotClientSide, attack);
+        }
+    }
+
     /** Same rotation + callback + swap + attack sequence as a normal click. */
     private void strikeWithMode(Entity target, RotationMode mode, boolean slam) {
         Vec3d webPoint = webAimPoint(target);
@@ -1051,15 +1241,7 @@ public class Mace extends Module {
             mc.player.swingHand(Hand.MAIN_HAND);
         };
 
-        switch (mode) {
-            case Silent -> Rotations.rotate(yaw, pitch, 100, true, attack);
-            case Client -> {
-                mc.player.setYaw((float) yaw);
-                mc.player.setPitch((float) pitch);
-                Rotations.rotate(yaw, pitch, 100, true, attack);
-            }
-            case None -> attack.run();
-        }
+        requestRotation(yaw, pitch, mode, attack);
     }
 
     private void strikeTarget(Entity target) {
@@ -1076,15 +1258,7 @@ public class Mace extends Module {
             mc.player.swingHand(Hand.MAIN_HAND);
         };
 
-        switch (rotationMode.get()) {
-            case Silent -> Rotations.rotate(yaw, pitch, 100, true, attack);
-            case Client -> {
-                mc.player.setYaw((float) yaw);
-                mc.player.setPitch((float) pitch);
-                Rotations.rotate(yaw, pitch, 100, true, attack);
-            }
-            case None -> attack.run();
-        }
+        requestRotation(yaw, pitch, rotationMode.get(), attack);
     }
 
     /** Meteor NoFall-style wind charge throw: aim at the ground below and use it. */
