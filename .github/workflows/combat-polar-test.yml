@@ -169,6 +169,7 @@ jobs:
               'uuid': open('/tmp/mock-uuid.txt').read().strip(),
               'token': '',
               'launcherName': 'asd-combat-ci',
+              'quickPlayMultiplayer': '127.0.0.1:25565',
               'jvmArguments': [
                   '-Xmx2G', '-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true',
                   '-Dminecraft.api.services.host=http://127.0.0.1:18123',
