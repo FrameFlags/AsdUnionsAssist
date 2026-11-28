@@ -247,8 +247,8 @@ public class Mace extends Module {
 
     private final Setting<Double> webExposureMin = sgTargeting.add(new DoubleSetting.Builder()
         .name("web-exposure-min")
-        .description("Minimum percent of the hitbox that must be outside cobweb before Mace will hit it. 3% or less is skipped.")
-        .defaultValue(3.0)
+        .description("Minimum percent of the hitbox that must be outside cobweb before Mace will hit it. 6% or less is skipped.")
+        .defaultValue(6.0)
         .min(0)
         .max(100)
         .sliderRange(0, 25)
