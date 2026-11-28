@@ -84,6 +84,8 @@ public class Mace extends Module {
         Rescuing
     }
 
+    private enum ElytraHitMode { AttributeSwap, DensitySpam }
+
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final SettingGroup sgTargeting = settings.createGroup("Targeting");
     private final SettingGroup sgBreach = settings.createGroup("Breach");
@@ -574,8 +576,33 @@ public class Mace extends Module {
 
     private final Setting<Boolean> elytraAttributeSwap = sgElytra.add(new BoolSetting.Builder()
         .name("attribute-swap")
-        .description("Swap from the current item to the mace in the same tick as the attack.")
+        .description("In AttributeSwap mode, swap to the mace on the same tick as the attack.")
         .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<ElytraHitMode> elytraHitMode = sgElytra.add(new EnumSetting.Builder<ElytraHitMode>()
+        .name("elytra-hit-mode")
+        .description("AttributeSwap uses the cached attack attributes. DensitySpam holds a Density mace and repeats attacks until one lands.")
+        .defaultValue(ElytraHitMode.AttributeSwap)
+        .build()
+    );
+
+    private final Setting<Integer> elytraSpamHits = sgElytra.add(new IntSetting.Builder()
+        .name("density-spam-hits")
+        .description("Maximum attacks in DensitySpam mode.")
+        .defaultValue(5)
+        .min(1).max(20).sliderRange(1, 12)
+        .visible(() -> elytraHitMode.get() == ElytraHitMode.DensitySpam)
+        .build()
+    );
+
+    private final Setting<Integer> elytraSpamInterval = sgElytra.add(new IntSetting.Builder()
+        .name("density-spam-interval")
+        .description("Ticks between repeated DensitySpam attacks.")
+        .defaultValue(1)
+        .min(1).max(10).sliderRange(1, 5)
+        .visible(() -> elytraHitMode.get() == ElytraHitMode.DensitySpam)
         .build()
     );
 
@@ -605,6 +632,8 @@ public class Mace extends Module {
     private int elytraTicks;
     private int elytraCooldown;
     private boolean elytraAttackConfirmed;
+    private int elytraSpamLeft;
+    private int elytraSpamTimer;
     private ItemStack savedChest;
     private boolean chestEquipped;
     private boolean rescueThrown;
@@ -1296,7 +1325,11 @@ public class Mace extends Module {
                     fireElytraRocket();
                 }
                 boolean fastEnough = -mc.player.getVelocity().y * 20 >= diveSpeed.get();
-                if (fastEnough || (elytraTicks >= 20 && !mc.player.isGliding() && mc.player.fallDistance > slamThreshold.get())) {
+                boolean inReach = elytraTarget.distanceTo(mc.player) <= doublePopRange.get() + 1.0;
+                boolean opportunity = inReach && webHittable(elytraTarget)
+                    && (fastEnough || (elytraTicks >= 20 && !mc.player.isGliding()
+                        && mc.player.fallDistance > slamThreshold.get()));
+                if (opportunity) {
                     if (!dropElytraNow()) {
                         mc.player.networkHandler.sendPacket(new ClientCommandC2SPacket(
                             mc.player, ClientCommandC2SPacket.Mode.START_FALL_FLYING));
@@ -1312,6 +1345,16 @@ public class Mace extends Module {
                 if (elytraAttackConfirmed) {
                     finishElytra();
                     return;
+                }
+                if (elytraSpamLeft > 0
+                    && ++elytraSpamTimer >= Math.max(1, elytraSpamInterval.get())) {
+                    elytraSpamTimer = 0;
+                    elytraSpamLeft--;
+                    if (elytraTarget != null && elytraTarget.isAlive()
+                        && elytraTarget.distanceTo(mc.player) <= doublePopRange.get() + 1.0
+                        && !mc.player.isOnGround()) {
+                        elytraAttackOnce(elytraTarget);
+                    }
                 }
                 if (elytraTicks >= windChargeDelay.get()) {
                     if (windChargeRescue.get() && !mc.player.isOnGround() && mc.player.fallDistance > 2) {
@@ -1382,12 +1425,40 @@ public class Mace extends Module {
         mc.player.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(
             yaw, pitch, mc.player.isOnGround(), mc.player.horizontalCollision));
 
-        if (elytraAttributeSwap.get()) performSwap(target);
-        mc.interactionManager.attackEntity(mc.player, target);
-        mc.player.swingHand(Hand.MAIN_HAND);
+        if (elytraHitMode.get() == ElytraHitMode.DensitySpam) {
+            int density = findMaceSlot(true);
+            if (density == -1) density = findAnyMaceSlot();
+            if (density == -1) {
+                mc.player.setYaw(oldYaw);
+                mc.player.setPitch(oldPitch);
+                finishElytra();
+                return;
+            }
+            awaitingBack = false;
+            prevSlot = -1;
+            backTimer = 0;
+            suppressSwap = true;
+            InvUtils.swap(density, false);
+            suppressSwap = false;
+            elytraSpamLeft = Math.max(1, elytraSpamHits.get()) - 1;
+            elytraSpamTimer = 0;
+            elytraAttackOnce(target);
+            info("Elytra DensitySpam armed from slot " + density);
+        } else {
+            if (elytraAttributeSwap.get()) performSwap(target);
+            elytraAttackOnce(target);
+        }
 
         mc.player.setYaw(oldYaw);
         mc.player.setPitch(oldPitch);
+    }
+
+    private void elytraAttackOnce(Entity target) {
+        if (target == null || !target.isAlive() || mc.interactionManager == null) return;
+        suppressSwap = true;
+        mc.interactionManager.attackEntity(mc.player, target);
+        mc.player.swingHand(Hand.MAIN_HAND);
+        suppressSwap = false;
     }
 
     /** True only when a smash is actually deliverable, so we never look early. */
@@ -1611,6 +1682,8 @@ public class Mace extends Module {
         elytraTarget = null;
         elytraTicks = 0;
         elytraAttackConfirmed = false;
+        elytraSpamLeft = 0;
+        elytraSpamTimer = 0;
     }
 
     private void restoreOwnSlot() {
