@@ -103,14 +103,17 @@ jobs:
         run: |
           openssl genrsa -out /tmp/mock-key.pem 2048
           openssl pkcs8 -topk8 -nocrypt -in /tmp/mock-key.pem -outform DER | base64 -w0 > /tmp/mock-private.b64
-          openssl rsa -in /tmp/mock-key.pem -pubout -outform DER | base64 -w0 > /tmp/mock-public.b64
+          openssl rsa -in /tmp/mock-key.pem -pubout -outform DER -out /tmp/mock-public.der
+          base64 -w0 /tmp/mock-public.der > /tmp/mock-public.b64
+          openssl dgst -sha1 -sign /tmp/mock-key.pem -out /tmp/mock-signature.bin /tmp/mock-public.der
+          base64 -w0 /tmp/mock-signature.bin > /tmp/mock-signature.b64
           cat > /tmp/mock_mojang.py <<'PY'
-          import base64
           from http.server import BaseHTTPRequestHandler, HTTPServer
           priv = open('/tmp/mock-private.b64').read().strip()
           pub = open('/tmp/mock-public.b64').read().strip()
+          sig = open('/tmp/mock-signature.b64').read().strip()
           body = ('{"keyPair":{"privateKey":"' + priv + '","publicKey":"' + pub + '"},'
-                  '"publicKeySignature":"","expiresAt":"2030-01-01T00:00:00Z",'
+                  '"publicKeySignature":"' + sig + '","expiresAt":"2030-01-01T00:00:00Z",'
                   '"refreshedAfter":"2030-01-01T00:00:00Z"}').encode()
           class H(BaseHTTPRequestHandler):
               def reply(self):
