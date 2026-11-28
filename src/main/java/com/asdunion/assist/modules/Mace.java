@@ -215,6 +215,16 @@ public class Mace extends Module {
         .build()
     );
 
+    private final Setting<Double> maxRotationDifferenceToSwing = sgRotations.add(new DoubleSetting.Builder()
+        .name("max-rotation-difference-to-swing")
+        .description("Polar KillAura MaxRotationDifferenceToSwing: never attack with a stale server rotation.")
+        .defaultValue(20.0)
+        .min(0)
+        .max(180)
+        .sliderRange(0, 180)
+        .build()
+    );
+
     private final Setting<Double> angleResetDifference = sgRotations.add(new DoubleSetting.Builder()
         .name("angle-reset-difference")
         .description("Polar KillAura AngleResetDifference: finish rotating when within this many degrees.")
@@ -742,6 +752,7 @@ public class Mace extends Module {
             performSwap(target);
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
+            mc.player.resetTicksSinceLastAttack();
             queueFallSpam(target);
         };
 
@@ -787,7 +798,8 @@ public class Mace extends Module {
         if (elytraState == ElytraState.WaitingOutcome && target == elytraTarget) {
             elytraAttackConfirmed = true;
         }
-        performSwap(target);
+        // Never swap after a vanilla attack: the server already saw the old
+        // weapon. Breach/Density swaps belong before the attack packet.
     }
 
     /** Lock the current look target and slam it as soon as fall height is reached. */
@@ -901,25 +913,11 @@ public class Mace extends Module {
             return;
         }
 
-        Vec3d aim = webAimPoint(fallSpamTarget);
-        float yaw = (float) (aim != null ? Rotations.getYaw(aim) : Rotations.getYaw(fallSpamTarget));
-        float pitch = (float) (aim != null ? Rotations.getPitch(aim) : Rotations.getPitch(fallSpamTarget, Target.Body));
-        float oldYaw = mc.player.getYaw();
-        float oldPitch = mc.player.getPitch();
-        mc.player.setYaw(yaw);
-        mc.player.setPitch(pitch);
-        mc.player.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(
-            yaw, pitch, mc.player.isOnGround(), mc.player.horizontalCollision));
-
-        performSwap(fallSpamTarget);
-        mc.interactionManager.attackEntity(mc.player, fallSpamTarget);
-        mc.player.swingHand(Hand.MAIN_HAND);
-
-        mc.player.setYaw(oldYaw);
-        mc.player.setPitch(oldPitch);
-
-        fallSpamRemaining--;
-        fallSpamTimer = Math.max(0, fallSpamDelay.get());
+        Entity target = fallSpamTarget;
+        polarMaceStrike(target, -1, true, () -> {
+            fallSpamRemaining--;
+            fallSpamTimer = Math.max(0, fallSpamDelay.get());
+        });
     }
 
     private boolean isValidTarget(Entity entity) {
@@ -1093,9 +1091,8 @@ public class Mace extends Module {
         }
         // Same tick as the spear attack: swap to Breach so the server still
         // uses the spear's cached attack attributes while Breach strips armour.
-        performMaceStrike(doublePopMaceSlot, "Breach");
-        if (doublePopPhase == DoublePopPhase.WAITING_SPEAR) return;
-        doublePopPhase = DoublePopPhase.BREACHED;
+        polarMaceStrike(doublePopTarget, doublePopMaceSlot, false,
+            () -> doublePopPhase = DoublePopPhase.BREACHED);
     }
 
     private int findOtherMaceSlot(int avoid) {
@@ -1144,13 +1141,58 @@ public class Mace extends Module {
             return;
         }
 
-        performMaceStrike(doublePopDensitySlot, "Density");
-        slamStruck = true;
-        doublePopSwapBack = 2;
-        doublePopCooldownTicks = doublePopCooldown.get();
-        doublePopPhase = DoublePopPhase.IDLE;
-        doublePopTarget = null;
-        info("Triple pop complete");
+        polarMaceStrike(doublePopTarget, doublePopDensitySlot, true, () -> {
+            slamStruck = true;
+            doublePopSwapBack = 2;
+            doublePopCooldownTicks = doublePopCooldown.get();
+            doublePopPhase = DoublePopPhase.IDLE;
+            doublePopTarget = null;
+            info("Triple pop complete");
+        });
+    }
+
+    /**
+     * Polar-style attack transaction: smooth+sync rotation, revalidate the
+     * target, swap the weapon BEFORE the packet, attack, swing, reset cooldown.
+     * slot: -1 = normal performSwap, -2 = keep current weapon, >=0 = hotbar slot.
+     */
+    private void polarMaceStrike(Entity target, int slot, boolean slam, Runnable after) {
+        if (target == null || !target.isAlive() || mc.player == null) return;
+        Vec3d point = webAimPoint(target);
+        double yaw = point != null ? Rotations.getYaw(point) : Rotations.getYaw(target);
+        double pitch = point != null ? Rotations.getPitch(point) : Rotations.getPitch(target, Target.Body);
+        armStrafe((float) yaw);
+        rotActive = false;
+        rotAttack = null;
+
+        Runnable attack = () -> {
+            if (!isActive() || mc.player == null || mc.interactionManager == null) return;
+            if (!target.isAlive() || !(slam ? webHittableForSlam(target) : webHittable(target))) return;
+            double serverYaw = applyServerSide.get() ? Rotations.serverYaw : mc.player.getYaw();
+            double serverPitch = applyServerSide.get() ? Rotations.serverPitch : mc.player.getPitch();
+            double yawDiff = Math.abs(MathHelper.wrapDegrees(yaw - serverYaw));
+            double pitchDiff = Math.abs(pitch - serverPitch);
+            if (yawDiff > maxRotationDifferenceToSwing.get()
+                || pitchDiff > maxRotationDifferenceToSwing.get()) return;
+
+            if (slot >= 0) {
+                awaitingBack = false;
+                prevSlot = -1;
+                backTimer = 0;
+                suppressSwap = true;
+                InvUtils.swap(slot, false);
+                suppressSwap = false;
+            } else if (slot == -1) {
+                performSwap(target, slam);
+            }
+
+            mc.interactionManager.attackEntity(mc.player, target);
+            mc.player.swingHand(Hand.MAIN_HAND);
+            mc.player.resetTicksSinceLastAttack();
+            if (after != null) after.run();
+        };
+
+        requestRotation(yaw, pitch, rotationMode.get(), attack, slam);
     }
 
     private void performMaceStrike(int slot, String label) {
@@ -1352,7 +1394,6 @@ public class Mace extends Module {
                     elytraTicks = 0;
                     return;
                 }
-                elytraAimAt(elytraTarget);
                 boolean inReach = elytraTarget.distanceTo(mc.player) <= doublePopRange.get();
                 boolean falling = !mc.player.isOnGround() && !mc.player.isGliding()
                     && mc.player.fallDistance > slamThreshold.get();
@@ -1378,7 +1419,7 @@ public class Mace extends Module {
                     if (elytraTarget != null && elytraTarget.isAlive()
                         && elytraTarget.distanceTo(mc.player) <= doublePopRange.get() + 1.0
                         && !mc.player.isOnGround()) {
-                        elytraAttackOnce(elytraTarget);
+                        polarMaceStrike(elytraTarget, -2, true, null);
                     }
                 }
                 if (elytraTicks >= windChargeDelay.get()) {
@@ -1450,23 +1491,15 @@ public class Mace extends Module {
     }
 
     private void elytraStrike(Entity target) {
-        if (target == null || !target.isAlive() || mc.interactionManager == null) return;
-        float oldYaw = mc.player.getYaw();
-        float oldPitch = mc.player.getPitch();
-        elytraAimAt(target);
-
-        if (elytraHitMode.get() == ElytraHitMode.DensitySpam) {
+        if (target == null || !target.isAlive()) return;
+        boolean densitySpam = elytraHitMode.get() == ElytraHitMode.DensitySpam;
+        int slot = densitySpam ? -2 : -1;
+        if (densitySpam) {
             elytraSpamLeft = Math.max(1, elytraSpamHits.get()) - 1;
             elytraSpamTimer = 0;
-            elytraAttackOnce(target);
-            info("Elytra DensitySpam strike armed");
-        } else {
-            if (elytraAttributeSwap.get()) performSwap(target);
-            elytraAttackOnce(target);
         }
-
-        mc.player.setYaw(oldYaw);
-        mc.player.setPitch(oldPitch);
+        polarMaceStrike(target, slot, true, null);
+        info("Elytra " + (densitySpam ? "DensitySpam" : "AttributeSwap") + " strike armed");
     }
 
     private void elytraAttackOnce(Entity target) {
@@ -1474,6 +1507,7 @@ public class Mace extends Module {
         suppressSwap = true;
         mc.interactionManager.attackEntity(mc.player, target);
         mc.player.swingHand(Hand.MAIN_HAND);
+        mc.player.resetTicksSinceLastAttack();
         suppressSwap = false;
     }
 
@@ -1605,6 +1639,7 @@ public class Mace extends Module {
             performSwap(target, slam);
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
+            mc.player.resetTicksSinceLastAttack();
             if (slam) queueFallSpam(target);
         };
 
@@ -1625,6 +1660,7 @@ public class Mace extends Module {
             performSwap(target);
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
+            mc.player.resetTicksSinceLastAttack();
             queueFallSpam(target);
         };
 
