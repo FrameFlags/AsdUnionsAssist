@@ -710,7 +710,7 @@ public class Mace extends Module {
             queueFallSpam(target);
         };
 
-        requestRotation(yaw, pitch, rotationMode.get(), attack);
+        requestRotation(yaw, pitch, rotationMode.get(), attack, false);
     }
 
     private boolean handleAimAssist(DoAttackEvent event) {
@@ -1239,7 +1239,7 @@ public class Mace extends Module {
                     fireElytraRocket();
                 }
                 boolean fastEnough = -mc.player.getVelocity().y * 20 >= diveSpeed.get();
-                if (fastEnough || (elytraTicks >= 20 && mc.player.fallDistance > slamThreshold.get()) || elytraTicks >= 60) {
+                if (fastEnough || (elytraTicks >= 20 && !mc.player.isGliding() && mc.player.fallDistance > slamThreshold.get())) {
                     if (!dropElytraNow()) {
                         mc.player.networkHandler.sendPacket(new ClientCommandC2SPacket(
                             mc.player, ClientCommandC2SPacket.Mode.START_FALL_FLYING));
@@ -1333,9 +1333,21 @@ public class Mace extends Module {
         mc.player.setPitch(oldPitch);
     }
 
+    /** True only when a smash is actually deliverable, so we never look early. */
+    private boolean readyToSlam() {
+        if (mc.player == null || mc.player.isOnGround() || mc.player.isGliding()
+            || mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING)) return false;
+        return canSmash() || mc.player.fallDistance > slamThreshold.get();
+    }
+
     /** Polar KillAura rotation pipeline: randomized per-tick turn speed, no instant snap. */
-    private void requestRotation(double yaw, double pitch, RotationMode mode, Runnable attack) {
+    private void requestRotation(double yaw, double pitch, RotationMode mode, Runnable attack, boolean requireFall) {
         if (mc.player == null) return;
+        if (requireFall && !readyToSlam()) {
+            rotActive = false;
+            rotAttack = null;
+            return;
+        }
         if (rotActive && Math.abs(MathHelper.wrapDegrees(yaw - rotTargetYaw)) < 1.0
             && Math.abs(pitch - rotTargetPitch) < 1.0) return;
         if (!polarRotations.get() || mode == RotationMode.None) {
@@ -1452,10 +1464,11 @@ public class Mace extends Module {
             if (slam) queueFallSpam(target);
         };
 
-        requestRotation(yaw, pitch, mode, attack);
+        requestRotation(yaw, pitch, mode, attack, false);
     }
 
     private void strikeTarget(Entity target) {
+        if (!readyToSlam()) return;
         Vec3d webPoint = webAimPoint(target);
         double yaw = webPoint != null ? Rotations.getYaw(webPoint) : Rotations.getYaw(target);
         double pitch = webPoint != null ? Rotations.getPitch(webPoint) : Rotations.getPitch(target, Target.Body);
@@ -1471,7 +1484,7 @@ public class Mace extends Module {
             queueFallSpam(target);
         };
 
-        requestRotation(yaw, pitch, rotationMode.get(), attack);
+        requestRotation(yaw, pitch, rotationMode.get(), attack, true);
     }
 
     /** Meteor NoFall-style wind charge throw: aim at the ground below and use it. */
