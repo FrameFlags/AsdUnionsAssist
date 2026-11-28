@@ -1038,6 +1038,11 @@ public class Mace extends Module {
         return true;
     }
 
+    public static boolean isTriplePopWaiting() {
+        Mace mace = Modules.get().get(Mace.class);
+        return mace != null && mace.doublePopPhase == DoublePopPhase.WAITING_SPEAR;
+    }
+
     /** Called by the Spear module at the moment its attack is sent. */
     public static void onSpearAttack(Entity target) {
         Mace mace = Modules.get().get(Mace.class);

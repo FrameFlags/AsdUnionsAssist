@@ -93,6 +93,13 @@ public class Spear extends Module {
         .build()
     );
 
+    private final Setting<Boolean> autoAttackHeldSpear = sgGeneral.add(new BoolSetting.Builder()
+        .name("auto-attack-held-spear")
+        .description("While this module is active and a spear is held, auto-aim and fire at the target Mace is waiting on for triple pop.")
+        .defaultValue(true)
+        .build()
+    );
+
     private final Setting<Boolean> spearDebug = sgGeneral.add(new BoolSetting.Builder()
         .name("spear-debug-log")
         .description("Log right-click lunge decisions to latest.log.")
@@ -140,6 +147,7 @@ public class Spear extends Module {
     private int backTimer;
     private boolean awaitingBack;
     private int rightClickCooldown;
+    private int autoAttackCooldown;
     private boolean striking;
 
     private void debug(String format, Object... args) {
@@ -217,6 +225,21 @@ public class Spear extends Module {
             mc.player.getHungerManager().setSaturationLevel(5.0f);
         }
         if (rightClickCooldown > 0) rightClickCooldown--;
+        if (autoAttackCooldown > 0) autoAttackCooldown--;
+
+        if (isActive() && autoAttackHeldSpear.get() && !striking && autoAttackCooldown <= 0
+            && mc.player != null && mc.world != null && mc.interactionManager != null) {
+            ItemStack held = mc.player.getMainHandStack();
+            if (!held.isEmpty() && held.isIn(ItemTags.SPEARS) && Mace.isTriplePopWaiting()) {
+                Entity target = pickTarget();
+                if (isValid(target)) {
+                    int slot = mc.player.getInventory().getSelectedSlot();
+                    autoAttackCooldown = 4;
+                    spearStrike(target, slot);
+                    debug("auto spear attack armed the triple pop on %s", target.getName().getString());
+                }
+            }
+        }
         if (mc.player == null || mc.interactionManager == null) {
             clearSwap();
             return;
