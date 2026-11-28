@@ -1,6 +1,7 @@
 package com.asdunion.assist.modules;
 
 import com.asdunion.assist.AsdUnionsAssist;
+import com.asdunion.assist.utils.WebHitbox;
 import meteordevelopment.meteorclient.MeteorClient;
 import meteordevelopment.meteorclient.events.entity.player.AttackEntityEvent;
 import meteordevelopment.meteorclient.events.entity.player.DoAttackEvent;
@@ -237,6 +238,20 @@ public class Mace extends Module {
         .build()
     );
 
+    private final Setting<Boolean> respectWebs = sgTargeting.add(new BoolSetting.Builder()
+        .name("respect-webs")
+        .description("Never hit an entity whose hitbox is fully enclosed in cobweb; partial webs require a clear ray to an exposed part.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Boolean> requireFallForWebHit = sgTargeting.add(new BoolSetting.Builder()
+        .name("require-fall-for-web-hit")
+        .description("Only hit a partially webbed entity after slam fall distance is reached.")
+        .defaultValue(true)
+        .build()
+    );
+
     private final Setting<TargetPriority> targetPriority = sgTargeting.add(new EnumSetting.Builder<TargetPriority>()
         .name("target-priority")
         .description("How to choose between multiple candidates: closest to crosshair, closest distance, or weighted.")
@@ -446,6 +461,13 @@ public class Mace extends Module {
         if (doublePopPhase == DoublePopPhase.CHARGING) return;
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
 
+        // Block the vanilla click before any other path can return early.
+        if (mc.crosshairTarget instanceof EntityHitResult hit && respectWebs.get()
+            && !webHittable(hit.getEntity())) {
+            event.cancel();
+            return;
+        }
+
         // Aim assist: check the KillAura look target first. If it is in vanilla
         // hit range and the current swing would miss, rotate and issue our own
         // attack so the correct mace is equipped before the attack packet.
@@ -460,15 +482,15 @@ public class Mace extends Module {
         if (!autoTarget.get() && !(alwaysHit.get() && falling)) return;
 
         if (mc.crosshairTarget instanceof EntityHitResult hit && isValidTarget(hit.getEntity())) return;
-
         Entity target = findTarget();
         if (target == null) return;
 
         // Cancel the vanilla attack - we issue our own at the target below.
         event.cancel();
 
-        double yaw = Rotations.getYaw(target);
-        double pitch = Rotations.getPitch(target, Target.Body);
+        Vec3d webPoint = webAimPoint(target);
+        double yaw = webPoint != null ? Rotations.getYaw(webPoint) : Rotations.getYaw(target);
+        double pitch = webPoint != null ? Rotations.getPitch(webPoint) : Rotations.getPitch(target, Target.Body);
         armStrafe((float) yaw);
 
         // Rotations runs this callback immediately after sending the rotation
@@ -476,6 +498,7 @@ public class Mace extends Module {
         Runnable attack = () -> {
             if (!isActive() || mc.player == null || mc.interactionManager == null) return;
             if (!target.isAlive() || target.distanceTo(mc.player) > targetRange.get() + 1.0) return;
+            if (!webHittable(target)) return;
 
             performSwap(target);
             mc.interactionManager.attackEntity(mc.player, target);
@@ -524,6 +547,10 @@ public class Mace extends Module {
         if (suppressSwap) return;
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
         Entity target = event.entity;
+        if (respectWebs.get() && !webHittable(target)) {
+            event.cancel();
+            return;
+        }
         if (!isValidTarget(target)) return;
         if (elytraState == ElytraState.WaitingOutcome && target == elytraTarget) {
             elytraAttackConfirmed = true;
@@ -549,6 +576,10 @@ public class Mace extends Module {
 
         Entity target = findTarget();
         if (target == null || !target.isAlive()) return;
+        if (!webHittable(target)) {
+            slamTarget = null;
+            return;
+        }
         slamTarget = target;
 
         if (mc.player.isOnGround() || !canSmash()) return;
@@ -622,7 +653,39 @@ public class Mace extends Module {
     private boolean isValidTarget(Entity entity) {
         return entity != null && entity != mc.player && entity != mc.getCameraEntity()
             && entity.isAlive() && !entity.isSpectator()
-            && entities.get().contains(entity.getType());
+            && entities.get().contains(entity.getType())
+            && webHittable(entity);
+    }
+
+    /** Cobweb gate shared by every Mace selection and strike path. */
+    private boolean webHittable(Entity entity) {
+        if (!respectWebs.get() || entity == null || mc.world == null || mc.player == null) return true;
+        if (!WebHitbox.isWebbed(mc.world, entity)) return true;
+        if (WebHitbox.isFullyWebbed(mc.world, entity)) {
+            logWebSkip(entity, "fully enclosed in cobweb");
+            return false;
+        }
+        if (WebHitbox.exposedAimPoint(mc.world, entity, mc.player.getEyePos()) == null) {
+            logWebSkip(entity, "exposed part blocked by cobweb");
+            return false;
+        }
+        if (requireFallForWebHit.get() && !canSmash()) {
+            logWebSkip(entity, "not fallen far enough to reach exposed hitbox");
+            return false;
+        }
+        return true;
+    }
+
+    private Vec3d webAimPoint(Entity entity) {
+        if (!respectWebs.get() || entity == null || mc.world == null || mc.player == null) return null;
+        return WebHitbox.exposedAimPoint(mc.world, entity, mc.player.getEyePos());
+    }
+
+    private long lastWebLogTick;
+    private void logWebSkip(Entity entity, String reason) {
+        if (mc.world == null || mc.world.getTime() - lastWebLogTick < 20) return;
+        lastWebLogTick = mc.world.getTime();
+        System.out.println("[Mace-Web] skipped " + entity.getName().getString() + ": " + reason);
     }
 
     /**
@@ -650,6 +713,7 @@ public class Mace extends Module {
         for (Entity entity : mc.world.getOtherEntities(mc.player, searchBox,
             e -> !e.isSpectator() && e.canHit() && entities.get().contains(e.getType()))) {
             if (!(entity instanceof LivingEntity living) || living.isDead()) continue;
+            if (!webHittable(entity)) continue;
             if (!throughWalls.get() && !PlayerUtils.canSeeEntity(entity)) continue;
 
             Vec3d to = entity.getBoundingBox().getCenter().subtract(start);
@@ -697,6 +761,7 @@ public class Mace extends Module {
             ? hit.getEntity()
             : findTarget(doublePopRange.get(), 90.0, false);
         if (!(target instanceof LivingEntity living)) return;
+        if (!webHittable(target)) return;
         double distance = target.distanceTo(mc.player);
         if (distance < 2.0 || distance > doublePopRange.get()) return;
 
@@ -759,9 +824,14 @@ public class Mace extends Module {
     /** Swap to the mace and attack in the SAME tick - that is the attribute swap. */
     private void performDoublePopStrike() {
         if (mc.player == null || mc.interactionManager == null || doublePopTarget == null) return;
+        if (!webHittable(doublePopTarget)) {
+            abortDoublePop();
+            return;
+        }
 
-        float yaw = (float) Rotations.getYaw(doublePopTarget);
-        float pitch = (float) Rotations.getPitch(doublePopTarget, Target.Body);
+        Vec3d webPoint = webAimPoint(doublePopTarget);
+        float yaw = (float) (webPoint != null ? Rotations.getYaw(webPoint) : Rotations.getYaw(doublePopTarget));
+        float pitch = (float) (webPoint != null ? Rotations.getPitch(webPoint) : Rotations.getPitch(doublePopTarget, Target.Body));
         float oldYaw = mc.player.getYaw();
         float oldPitch = mc.player.getPitch();
         mc.player.setYaw(yaw);
@@ -950,13 +1020,14 @@ public class Mace extends Module {
 
     /** Same rotation + callback + swap + attack sequence as a normal click. */
     private void strikeWithMode(Entity target, RotationMode mode, boolean slam) {
-        double yaw = Rotations.getYaw(target);
-        double pitch = Rotations.getPitch(target, Target.Body);
+        Vec3d webPoint = webAimPoint(target);
+        double yaw = webPoint != null ? Rotations.getYaw(webPoint) : Rotations.getYaw(target);
+        double pitch = webPoint != null ? Rotations.getPitch(webPoint) : Rotations.getPitch(target, Target.Body);
         armStrafe((float) yaw);
 
         Runnable attack = () -> {
             if (!isActive() || mc.player == null || mc.interactionManager == null) return;
-            if (!target.isAlive()) return;
+            if (!target.isAlive() || !webHittable(target)) return;
             performSwap(target, slam);
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
@@ -974,13 +1045,14 @@ public class Mace extends Module {
     }
 
     private void strikeTarget(Entity target) {
-        double yaw = Rotations.getYaw(target);
-        double pitch = Rotations.getPitch(target, Target.Body);
+        Vec3d webPoint = webAimPoint(target);
+        double yaw = webPoint != null ? Rotations.getYaw(webPoint) : Rotations.getYaw(target);
+        double pitch = webPoint != null ? Rotations.getPitch(webPoint) : Rotations.getPitch(target, Target.Body);
         armStrafe((float) yaw);
 
         Runnable attack = () -> {
             if (!isActive() || mc.player == null || mc.interactionManager == null) return;
-            if (!target.isAlive()) return;
+            if (!target.isAlive() || !webHittable(target)) return;
             performSwap(target);
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
