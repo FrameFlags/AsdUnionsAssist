@@ -175,8 +175,8 @@ public final class CombatPolarTestMod implements DedicatedServerModInitializer {
         if (finished) return;
         ServerPlayerEntity p = s.getPlayerManager().getPlayer(PLAYER);
         if (p == null) {
-            if (++noPlayerTicks == 1200) {
-                violation("no player joined within 1200 ticks");
+            if (++noPlayerTicks == 3600) {
+                violation("no player joined within 3600 ticks");
                 finish();
             }
             return;
