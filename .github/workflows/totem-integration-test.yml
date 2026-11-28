@@ -103,6 +103,7 @@ jobs:
           import minecraft_launcher_lib as mllib
 
           mc_dir = '/tmp/mc'
+          open('/tmp/mc/quickplay.json', 'w').write('{}')
           version = '1.21.11'
           loader = mllib.fabric.get_latest_loader_version()
           mllib.fabric.install_fabric(version, mc_dir, loader_version=loader)
@@ -113,7 +114,7 @@ jobs:
               'token': '',
               'launcherName': 'asd-totem-ci',
               'jvmArguments': ['-Xmx2G', '-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true'],
-              'quickPlayPath': '',
+              'quickPlayPath': '/tmp/mc/quickplay.json',
               'quickPlayMultiplayer': '127.0.0.1:25565',
           }
           cmd = mllib.command.get_minecraft_command(version, mc_dir, options)
