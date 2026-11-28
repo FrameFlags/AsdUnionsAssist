@@ -101,6 +101,21 @@ jobs:
           ASD_COMBAT_TEST: '1'
           ASD_CONNECT_TEST: '1'
         run: |
+          cat > /tmp/mock_mojang.py <<'PY'
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+          class H(BaseHTTPRequestHandler):
+              def reply(self):
+                  self.send_response(200)
+                  self.send_header('Content-Type', 'application/json')
+                  self.end_headers()
+                  self.wfile.write(b'{}')
+              do_GET = reply
+              do_POST = reply
+              def log_message(self, *a): pass
+          HTTPServer(('127.0.0.1', 18123), H).serve_forever()
+          PY
+          python3 /tmp/mock_mojang.py &
+          echo $! > /tmp/mock.pid
           cat > /tmp/launch_client.py <<'PY'
           import subprocess, uuid
           import minecraft_launcher_lib as mllib
@@ -116,7 +131,12 @@ jobs:
               'uuid': str(uuid.uuid4()),
               'token': '',
               'launcherName': 'asd-combat-ci',
-              'jvmArguments': ['-Xmx2G', '-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true'],
+              'jvmArguments': [
+                  '-Xmx2G', '-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true',
+                  '-Dminecraft.api.services.host=http://127.0.0.1:18123',
+                  '-Dminecraft.api.session.host=http://127.0.0.1:18123',
+                  '-Dminecraft.api.profiles.host=http://127.0.0.1:18123',
+              ],
           }
           cmd = mllib.command.get_minecraft_command(version, mc_dir, options)
           # Offline server: force legacy user type so the client does not block
@@ -138,6 +158,7 @@ jobs:
           print('client exit code', proc.returncode, flush=True)
           PY
           timeout 300s xvfb-run -a -s '-screen 0 1280x720x24' /tmp/mclvenv/bin/python /tmp/launch_client.py
+          kill $(cat /tmp/mock.pid) 2>/dev/null || true
           echo '=== client log (filtered) ==='
           grep -iE "COMBAT-TEST|Mace|ERROR|Exception" /tmp/client.log | tail -60 || true
           echo '=== server log (filtered) ==='
