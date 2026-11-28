@@ -51,22 +51,13 @@ jobs:
           curl -fsSL -o /tmp/fabric-api.jar "$FABRIC_API_URL"
           cp /tmp/fabric-api.jar /tmp/mc/mods/fabric-api.jar
 
-      - name: Compile server test harness
+      - name: Build server test harness with Loom
         run: |
-          LOADER=$(grep '^loader_version=' gradle.properties | cut -d= -f2)
-          curl -fsSL -o /tmp/fabric-loader.jar "https://maven.fabricmc.net/net/fabricmc/fabric-loader/${LOADER}/fabric-loader-${LOADER}.jar"
-          curl -fsSL -o /tmp/jspecify.jar https://repo1.maven.org/maven2/org/jspecify/jspecify/1.0.0/jspecify-1.0.0.jar
-          MC_JAR=$(find ~/.gradle/caches/fabric-loom/minecraftMaven/net/minecraft/minecraft-merged -name 'minecraft-merged-*.jar' | grep '1.21.11' | head -1)
-          test -n "$MC_JAR"
-          DF=$(find ~/.gradle/caches/modules-2/files-2.1/com.mojang/datafixerupper -name 'datafixerupper-*.jar' | sort | tail -1)
-          FU=$(find ~/.gradle/caches/modules-2/files-2.1/it.unimi.dsi/fastutil -name 'fastutil-*.jar' | sort | tail -1)
-          mkdir -p /tmp/harness && cd /tmp/harness
-          unzip -o -q /tmp/fabric-api.jar 'META-INF/jars/*.jar'
-          CP=$(find META-INF/jars -name '*.jar' | tr '\n' ':')
-          javac -cp "$MC_JAR:/tmp/fabric-loader.jar:${CP}:/tmp/jspecify.jar:${DF}:${FU}" \
-            -d out "$GITHUB_WORKSPACE/tools/totem-test/TotemTestMod.java"
-          cp "$GITHUB_WORKSPACE/tools/totem-test/fabric.mod.json" out/
-          jar cf /tmp/totem-test-harness.jar -C out .
+          cd tools/totem-test
+          gradle build --no-daemon
+          JAR=$(find build/libs -name '*.jar' | grep -v sources | head -1)
+          test -s "$JAR"
+          cp "$JAR" /tmp/totem-test-harness.jar
           ls -lh /tmp/totem-test-harness.jar
 
       - name: Start Fabric server
