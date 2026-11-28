@@ -257,7 +257,7 @@ public class Mace extends Module {
 
     private final Setting<Boolean> requireFallForWebHit = sgTargeting.add(new BoolSetting.Builder()
         .name("require-fall-for-web-hit")
-        .description("Only hit a partially webbed entity after slam fall distance is reached.")
+        .description("Require slam fall distance for SLAM hits on partially webbed entities. Ground/breach hits are unaffected.")
         .defaultValue(true)
         .build()
     );
@@ -586,7 +586,7 @@ public class Mace extends Module {
 
         Entity target = findTarget();
         if (target == null || !target.isAlive()) return;
-        if (!webHittable(target)) {
+        if (!webHittableForSlam(target)) {
             slamTarget = null;
             return;
         }
@@ -681,6 +681,12 @@ public class Mace extends Module {
             logWebSkip(entity, "exposed part blocked by cobweb");
             return false;
         }
+        return true;
+    }
+
+    /** Slam-specific gate: a partial-web slam still needs real fall distance. */
+    private boolean webHittableForSlam(Entity entity) {
+        if (!webHittable(entity)) return false;
         if (requireFallForWebHit.get() && !canSmash()) {
             logWebSkip(entity, "not fallen far enough to reach exposed hitbox");
             return false;
@@ -1039,7 +1045,7 @@ public class Mace extends Module {
 
         Runnable attack = () -> {
             if (!isActive() || mc.player == null || mc.interactionManager == null) return;
-            if (!target.isAlive() || !webHittable(target)) return;
+            if (!target.isAlive() || !(slam ? webHittableForSlam(target) : webHittable(target))) return;
             performSwap(target, slam);
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
@@ -1064,7 +1070,7 @@ public class Mace extends Module {
 
         Runnable attack = () -> {
             if (!isActive() || mc.player == null || mc.interactionManager == null) return;
-            if (!target.isAlive() || !webHittable(target)) return;
+            if (!target.isAlive() || !webHittableForSlam(target)) return;
             performSwap(target);
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
