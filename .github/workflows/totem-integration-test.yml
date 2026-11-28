@@ -74,6 +74,13 @@ jobs:
           curl -fsSL -o /tmp/fabric-installer.jar https://maven.fabricmc.net/net/fabricmc/fabric-installer/1.1.2/fabric-installer-1.1.2.jar
           mkdir -p /tmp/totem-server
           java -jar /tmp/fabric-installer.jar server -mcversion 1.21.11 -dir /tmp/totem-server
+          python3 - <<'PY'
+          import json, urllib.request
+          manifest = json.load(urllib.request.urlopen('https://launchermeta.mojang.com/mc/game/version_manifest_v2.json'))
+          version = next(v for v in manifest['versions'] if v['id'] == '1.21.11')
+          meta = json.load(urllib.request.urlopen(version['url']))
+          urllib.request.urlretrieve(meta['downloads']['server']['url'], '/tmp/totem-server/server.jar')
+          PY
           mkdir -p /tmp/totem-server/mods
           cp /tmp/fabric-api.jar /tmp/totem-server/mods/
           cp /tmp/totem-test-harness.jar /tmp/totem-server/mods/
