@@ -97,6 +97,7 @@ jobs:
       - name: Launch real client and connect to server
         env:
           ASD_TOTEM_TEST: '1'
+          ASD_CONNECT_TEST: '1'
         run: |
           cat > /tmp/launch_client.py <<'PY'
           import os, subprocess, uuid
@@ -114,8 +115,6 @@ jobs:
               'token': '',
               'launcherName': 'asd-totem-ci',
               'jvmArguments': ['-Xmx2G', '-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true'],
-              'quickPlayPath': '/tmp/mc/quickplay.json',
-              'quickPlayMultiplayer': '127.0.0.1',
           }
           cmd = mllib.command.get_minecraft_command(version, mc_dir, options)
           with open('/tmp/client.log', 'w') as log:
