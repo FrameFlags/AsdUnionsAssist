@@ -1453,7 +1453,7 @@ public class Mace extends Module {
             elytraSpamLeft = Math.max(1, elytraSpamHits.get()) - 1;
             elytraSpamTimer = 0;
             elytraAttackOnce(target);
-            info("Elytra DensitySpam armed from slot " + density);
+            info("Elytra DensitySpam strike armed");
         } else {
             if (elytraAttributeSwap.get()) performSwap(target);
             elytraAttackOnce(target);
