@@ -23,6 +23,8 @@ import meteordevelopment.meteorclient.utils.misc.Keybind;
 import meteordevelopment.meteorclient.utils.misc.input.KeyAction;
 import meteordevelopment.orbit.EventHandler;
 import org.lwjgl.glfw.GLFW;
+import net.minecraft.component.DataComponentTypes;
+import net.minecraft.component.type.PiercingWeaponComponent;
 import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
@@ -320,8 +322,7 @@ public class Spear extends Module {
 
             InvUtils.swap(spearSlot, false);
             if (neglectLungeHunger.get()) LungeHungerState.arm(150);
-            mc.interactionManager.attackEntity(mc.player, target);
-            mc.player.swingHand(Hand.MAIN_HAND);
+            usePiercingAttackOrFallback(target);
 
             mc.player.setYaw(oldYaw);
             mc.player.setPitch(oldPitch);
@@ -352,7 +353,9 @@ public class Spear extends Module {
                 if (lowCooldown != -1 && lowCooldown != spearSlot) InvUtils.swap(lowCooldown, false);
             }
             InvUtils.swap(spearSlot, false);
-            mc.player.swingHand(Hand.MAIN_HAND);
+            // An air jab must still send STAB: Lunge is a post-piercing-attack
+            // effect, never triggered by a swing alone.
+            usePiercingAttackOrFallback(null);
             if (neglectLungeHunger.get()) LungeHungerState.arm(150);
             awaitingBack = true;
             backTimer = swapBackDelay.get();
@@ -360,6 +363,20 @@ public class Spear extends Module {
         } finally {
             striking = false;
         }
+    }
+
+
+    /** Send the real spear attack (STAB), which is the only path that fires Lunge. */
+    private void usePiercingAttackOrFallback(Entity target) {
+        if (mc.player == null || mc.interactionManager == null) return;
+        ItemStack stack = mc.player.getMainHandStack();
+        PiercingWeaponComponent piercing = stack.get(DataComponentTypes.PIERCING_WEAPON);
+        if (piercing != null) {
+            mc.interactionManager.attackWithPiercingWeapon(piercing);
+        } else if (target != null) {
+            mc.interactionManager.attackEntity(mc.player, target);
+        }
+        mc.player.swingHand(Hand.MAIN_HAND);
     }
 
     /** Empty hand is the cleanest pre-swap; failing that a consumable with no cooldown. */

@@ -508,7 +508,7 @@ public class Mace extends Module {
 
     private enum MinRotationResetTiming { OnStart, OnSlowDown, Always }
 
-    private enum DoublePopPhase { IDLE, CHARGING }
+    private enum DoublePopPhase { IDLE, CHARGING, PRIMED }
     private DoublePopPhase doublePopPhase = DoublePopPhase.IDLE;
     private Entity doublePopTarget;
     private float doublePopTargetHealth;
@@ -924,6 +924,15 @@ public class Mace extends Module {
             return;
         }
 
+        if (doublePopPhase == DoublePopPhase.PRIMED) {
+            if (mc.player.isOnGround() || !canSmash()) {
+                abortDoublePop();
+                return;
+            }
+            performDoublePopStrike();
+            return;
+        }
+
         doublePopTicks++;
         if (doublePopTicks > doublePopTimeout.get() || doublePopTarget == null
             || !doublePopTarget.isAlive()
@@ -937,7 +946,13 @@ public class Mace extends Module {
 
         float health = doublePopTarget instanceof LivingEntity living ? living.getHealth() : 0;
         if (health < doublePopTargetHealth - 0.01f) {
-            performDoublePopStrike();
+            // Prime the mace one tick before the smash. Swapping in the same
+            // tick as the attack cancels the spear charge and leaves the
+            // server with stale attack attributes.
+            suppressSwap = true;
+            InvUtils.swap(doublePopMaceSlot, false);
+            suppressSwap = false;
+            doublePopPhase = DoublePopPhase.PRIMED;
         }
     }
 
@@ -959,11 +974,8 @@ public class Mace extends Module {
         mc.player.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(
             yaw, pitch, mc.player.isOnGround(), mc.player.horizontalCollision));
 
-        suppressSwap = true;
-        InvUtils.swap(doublePopMaceSlot, false);
         mc.interactionManager.attackEntity(mc.player, doublePopTarget);
         mc.player.swingHand(Hand.MAIN_HAND);
-        suppressSwap = false;
 
         mc.player.setYaw(oldYaw);
         mc.player.setPitch(oldPitch);
