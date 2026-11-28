@@ -58,6 +58,7 @@ jobs:
           JAR=$(find build/libs -name '*.jar' | grep -v sources | head -1)
           test -s "$JAR"
           cp "$JAR" /tmp/totem-test-harness.jar
+          cp "$JAR" /tmp/mc/mods/totem-test-harness.jar
           ls -lh /tmp/totem-test-harness.jar
 
       - name: Start Fabric server
