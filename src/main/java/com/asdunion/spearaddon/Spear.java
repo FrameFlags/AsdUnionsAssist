@@ -1,7 +1,6 @@
 package com.asdunion.spearaddon;
 
 import com.asdunion.assist.AsdUnionsAssist;
-import com.asdunion.assist.modules.Mace;
 import meteordevelopment.meteorclient.MeteorClient;
 import meteordevelopment.meteorclient.events.entity.player.AttackEntityEvent;
 import meteordevelopment.meteorclient.events.entity.player.InteractItemEvent;
@@ -95,7 +94,7 @@ public class Spear extends Module {
 
     private final Setting<Boolean> autoAttackHeldSpear = sgGeneral.add(new BoolSetting.Builder()
         .name("auto-attack-held-spear")
-        .description("While this module is active and a spear is held, auto-aim and fire at the target Mace is waiting on for triple pop.")
+        .description("While this module is active and a spear is held, auto-aim and hold the charged height attack so the spear pierces the target and starts triple pop.")
         .defaultValue(true)
         .build()
     );
@@ -147,7 +146,7 @@ public class Spear extends Module {
     private int backTimer;
     private boolean awaitingBack;
     private int rightClickCooldown;
-    private int autoAttackCooldown;
+    private boolean autoCharging;
     private boolean striking;
 
     private void debug(String format, Object... args) {
@@ -225,20 +224,33 @@ public class Spear extends Module {
             mc.player.getHungerManager().setSaturationLevel(5.0f);
         }
         if (rightClickCooldown > 0) rightClickCooldown--;
-        if (autoAttackCooldown > 0) autoAttackCooldown--;
-
-        if (isActive() && autoAttackHeldSpear.get() && !striking && autoAttackCooldown <= 0
-            && mc.player != null && mc.world != null && mc.interactionManager != null) {
+        boolean shouldCharge = isActive() && autoAttackHeldSpear.get()
+            && mc.player != null && mc.world != null && mc.interactionManager != null;
+        if (shouldCharge) {
             ItemStack held = mc.player.getMainHandStack();
-            if (!held.isEmpty() && held.isIn(ItemTags.SPEARS) && Mace.isTriplePopWaiting()) {
-                Entity target = pickTarget();
-                if (isValid(target)) {
-                    int slot = mc.player.getInventory().getSelectedSlot();
-                    autoAttackCooldown = 4;
-                    spearStrike(target, slot);
-                    debug("auto spear attack armed the triple pop on %s", target.getName().getString());
+            shouldCharge = !held.isEmpty() && held.isIn(ItemTags.SPEARS) && Mace.isTriplePopWaiting();
+        }
+        if (shouldCharge) {
+            Entity target = pickTarget();
+            if (isValid(target)) {
+                float yaw = (float) Rotations.getYaw(target);
+                float pitch = (float) Rotations.getPitch(target, Target.Body);
+                mc.player.setYaw(yaw);
+                mc.player.setPitch(pitch);
+                mc.player.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(
+                    yaw, pitch, mc.player.isOnGround(), mc.player.horizontalCollision));
+                if (!autoCharging) {
+                    mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
+                    autoCharging = true;
+                    debug("charged spear attack started on %s", target.getName().getString());
                 }
+            } else if (autoCharging) {
+                autoCharging = false;
+                mc.interactionManager.stopUsingItem(mc.player);
             }
+        } else if (autoCharging) {
+            autoCharging = false;
+            mc.interactionManager.stopUsingItem(mc.player);
         }
         if (mc.player == null || mc.interactionManager == null) {
             clearSwap();
@@ -401,7 +413,6 @@ public class Spear extends Module {
             mc.interactionManager.attackEntity(mc.player, target);
         }
         mc.player.swingHand(Hand.MAIN_HAND);
-        if (target != null) Mace.onSpearAttack(target);
     }
 
     /** Empty hand is the cleanest pre-swap; failing that a consumable with no cooldown. */

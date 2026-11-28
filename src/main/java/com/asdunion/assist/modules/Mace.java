@@ -1043,12 +1043,6 @@ public class Mace extends Module {
         return mace != null && mace.doublePopPhase == DoublePopPhase.WAITING_SPEAR;
     }
 
-    /** Called by the Spear module at the moment its attack is sent. */
-    public static void onSpearAttack(Entity target) {
-        Mace mace = Modules.get().get(Mace.class);
-        if (mace != null) mace.handleSpearAttack(target);
-    }
-
     private void handleSpearAttack(Entity target) {
         if (!(target instanceof LivingEntity living)) return;
         if (doublePopPhase == DoublePopPhase.IDLE) {
