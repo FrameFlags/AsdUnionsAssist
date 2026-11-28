@@ -113,8 +113,7 @@ jobs:
               'token': '',
               'launcherName': 'asd-totem-ci',
               'jvmArguments': ['-Xmx2G', '-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true'],
-              'server': '127.0.0.1',
-              'port': '25565',
+              'quickPlayMultiplayer': '127.0.0.1:25565',
           }
           cmd = mllib.command.get_minecraft_command(version, mc_dir, options)
           with open('/tmp/client.log', 'w') as log:
