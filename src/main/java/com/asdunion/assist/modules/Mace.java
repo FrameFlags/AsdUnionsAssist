@@ -583,8 +583,8 @@ public class Mace extends Module {
 
     private final Setting<ElytraHitMode> elytraHitMode = sgElytra.add(new EnumSetting.Builder<ElytraHitMode>()
         .name("elytra-hit-mode")
-        .description("AttributeSwap uses the cached attack attributes. DensitySpam holds a Density mace and repeats attacks until one lands.")
-        .defaultValue(ElytraHitMode.AttributeSwap)
+        .description("DensitySpam (default) holds a Density mace before the fall. AttributeSwap swaps at impact and is weaker.")
+        .defaultValue(ElytraHitMode.DensitySpam)
         .build()
     );
 
@@ -1320,6 +1320,20 @@ public class Mace extends Module {
                         finishElytra();
                         return;
                     }
+                    if (elytraHitMode.get() == ElytraHitMode.DensitySpam) {
+                        int density = findMaceSlot(true);
+                        if (density == -1) density = findAnyMaceSlot();
+                        if (density == -1) {
+                            finishElytra();
+                            return;
+                        }
+                        awaitingBack = false;
+                        prevSlot = -1;
+                        backTimer = 0;
+                        suppressSwap = true;
+                        InvUtils.swap(density, false);
+                        suppressSwap = false;
+                    }
                     elytraDropped = true;
                     elytraAttackConfirmed = false;
                     elytraTicks = 0;
@@ -1436,20 +1450,6 @@ public class Mace extends Module {
         elytraAimAt(target);
 
         if (elytraHitMode.get() == ElytraHitMode.DensitySpam) {
-            int density = findMaceSlot(true);
-            if (density == -1) density = findAnyMaceSlot();
-            if (density == -1) {
-                mc.player.setYaw(oldYaw);
-                mc.player.setPitch(oldPitch);
-                finishElytra();
-                return;
-            }
-            awaitingBack = false;
-            prevSlot = -1;
-            backTimer = 0;
-            suppressSwap = true;
-            InvUtils.swap(density, false);
-            suppressSwap = false;
             elytraSpamLeft = Math.max(1, elytraSpamHits.get()) - 1;
             elytraSpamTimer = 0;
             elytraAttackOnce(target);
