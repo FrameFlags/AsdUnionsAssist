@@ -122,6 +122,8 @@ jobs:
           # Offline server: force legacy user type so the client does not block
           # on Mojang profile-key auth before joining.
           cmd = ['legacy' if c == 'msa' else c for c in cmd]
+          if '--userType' not in cmd:
+              cmd += ['--userType', 'legacy']
           print('USER TYPE ARG:', [cmd[i+1] for i, c in enumerate(cmd) if c == '--userType'], flush=True)
           with open('/tmp/client.log', 'w') as log:
               proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=mc_dir)
