@@ -245,6 +245,16 @@ public class Mace extends Module {
         .build()
     );
 
+    private final Setting<Double> webExposureMin = sgTargeting.add(new DoubleSetting.Builder()
+        .name("web-exposure-min")
+        .description("Minimum percent of the hitbox that must be outside cobweb before Mace will hit it. 3% or less is skipped.")
+        .defaultValue(3.0)
+        .min(0)
+        .max(100)
+        .sliderRange(0, 25)
+        .build()
+    );
+
     private final Setting<Boolean> requireFallForWebHit = sgTargeting.add(new BoolSetting.Builder()
         .name("require-fall-for-web-hit")
         .description("Only hit a partially webbed entity after slam fall distance is reached.")
@@ -661,8 +671,10 @@ public class Mace extends Module {
     private boolean webHittable(Entity entity) {
         if (!respectWebs.get() || entity == null || mc.world == null || mc.player == null) return true;
         if (!WebHitbox.isWebbed(mc.world, entity)) return true;
-        if (WebHitbox.isFullyWebbed(mc.world, entity)) {
-            logWebSkip(entity, "fully enclosed in cobweb");
+        float exposure = WebHitbox.exposurePercent(mc.world, entity);
+        if (exposure <= webExposureMin.get().floatValue()) {
+            logWebSkip(entity, String.format("only %.1f%% of hitbox exposed (need > %.1f%%)",
+                exposure, webExposureMin.get()));
             return false;
         }
         if (WebHitbox.exposedAimPoint(mc.world, entity, mc.player.getEyePos()) == null) {

@@ -8,23 +8,35 @@ import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
-/** Detects whether an entity hitbox is fully inside cobweb blocks. */
+/** Measures how much of an entity's hitbox is exposed outside cobweb blocks. */
 public final class WebHitbox {
+    /** 7³ = 343 samples, fine enough for a 3% exposure threshold. */
+    private static final int RESOLUTION = 7;
+    private static final Map<Integer, CachedExposure> CACHE = new HashMap<>();
+
     private WebHitbox() {}
 
-    /** Samples covering the corners, face centers and center of the hitbox. */
+    private record CachedExposure(long tick, float percent) {}
+
     private static List<Vec3d> samples(Entity entity) {
         Box box = entity.getBoundingBox();
-        double inset = 0.05;
-        double[] xs = {box.minX + inset, (box.minX + box.maxX) / 2.0, box.maxX - inset};
-        double[] ys = {box.minY + inset, (box.minY + box.maxY) / 2.0, box.maxY - inset};
-        double[] zs = {box.minZ + inset, (box.minZ + box.maxZ) / 2.0, box.maxZ - inset};
-        List<Vec3d> points = new ArrayList<>(27);
-        for (double x : xs) {
-            for (double y : ys) {
-                for (double z : zs) points.add(new Vec3d(x, y, z));
+        double inset = 0.02;
+        double minX = box.minX + inset, maxX = box.maxX - inset;
+        double minY = box.minY + inset, maxY = box.maxY - inset;
+        double minZ = box.minZ + inset, maxZ = box.maxZ - inset;
+        List<Vec3d> points = new ArrayList<>(RESOLUTION * RESOLUTION * RESOLUTION);
+        for (int ix = 0; ix < RESOLUTION; ix++) {
+            double x = minX + (maxX - minX) * ix / (double) (RESOLUTION - 1);
+            for (int iy = 0; iy < RESOLUTION; iy++) {
+                double y = minY + (maxY - minY) * iy / (double) (RESOLUTION - 1);
+                for (int iz = 0; iz < RESOLUTION; iz++) {
+                    double z = minZ + (maxZ - minZ) * iz / (double) (RESOLUTION - 1);
+                    points.add(new Vec3d(x, y, z));
+                }
             }
         }
         return points;
@@ -34,56 +46,69 @@ public final class WebHitbox {
         return world.getBlockState(BlockPos.ofFloored(point)).isOf(Blocks.COBWEB);
     }
 
-    /** True when at least one sampled point touches a cobweb block. */
-    public static boolean isWebbed(World world, Entity entity) {
-        for (Vec3d point : samples(entity)) {
-            if (isWeb(world, point)) return true;
+    /** Percentage of the hitbox volume that is NOT inside a cobweb block. */
+    public static float exposurePercent(World world, Entity entity) {
+        long tick = world.getTime();
+        CachedExposure cached = CACHE.get(entity.getId());
+        if (cached != null && cached.tick == tick) return cached.percent;
+
+        List<Vec3d> points = samples(entity);
+        int exposed = 0;
+        for (Vec3d point : points) {
+            if (!isWeb(world, point)) exposed++;
         }
-        return false;
+        float percent = (float) exposed * 100f / points.size();
+        CACHE.put(entity.getId(), new CachedExposure(tick, percent));
+        return percent;
     }
 
-    /** True only when every sampled point is inside a cobweb block. */
+    public static boolean isWebbed(World world, Entity entity) {
+        return exposurePercent(world, entity) < 100f;
+    }
+
     public static boolean isFullyWebbed(World world, Entity entity) {
-        for (Vec3d point : samples(entity)) {
-            if (!isWeb(world, point)) return false;
-        }
-        return true;
+        return exposurePercent(world, entity) <= 0f;
     }
 
     /**
-     * Lowest exposed point that a clear (web-free) ray can reach from the eye.
-     * Returns null when the entity is fully enclosed or the exposed part is
-     * still behind cobweb from the attacker's position.
+     * A point inside the exposed part of the hitbox that a web-free ray can
+     * reach from the eye. Chooses the reachable sample closest to the center
+     * of the exposed patch so the attack lands on the exposed hitbox, not on
+     * the cobweb-hidden middle.
      */
     public static Vec3d exposedAimPoint(World world, Entity entity, Vec3d eye) {
-        if (!isWebbed(world, entity)) return null;
+        List<Vec3d> points = samples(entity);
+        Vec3d sum = new Vec3d(0, 0, 0);
+        int count = 0;
+        for (Vec3d point : points) {
+            if (isWeb(world, point)) continue;
+            sum = sum.add(point);
+            count++;
+        }
+        if (count == 0) return null;
+
+        Vec3d center = sum.multiply(1.0 / count);
         Vec3d best = null;
-        double bestY = Double.POSITIVE_INFINITY;
-        for (Vec3d point : samples(entity)) {
+        double bestDistance = Double.POSITIVE_INFINITY;
+        for (Vec3d point : points) {
             if (isWeb(world, point)) continue;
             if (!hasClearRay(world, eye, point)) continue;
-            if (point.y < bestY) {
-                bestY = point.y;
+            double distance = point.distanceTo(center);
+            if (distance < bestDistance) {
+                bestDistance = distance;
                 best = point;
             }
         }
         return best;
     }
 
-    /** True when the hit is currently legal under the cobweb rule. */
-    public static boolean canHit(World world, Entity entity, Vec3d eye) {
-        if (!isWebbed(world, entity)) return true;
-        return exposedAimPoint(world, entity, eye) != null;
-    }
-
     private static boolean hasClearRay(World world, Vec3d from, Vec3d to) {
         double distance = from.distanceTo(to);
-        int steps = Math.max(2, (int) Math.ceil(distance / 0.1));
+        int steps = Math.max(2, (int) Math.ceil(distance / 0.05));
         for (int i = 1; i <= steps; i++) {
             double t = (double) i / steps;
             Vec3d point = from.lerp(to, t);
-            double remaining = to.distanceTo(point);
-            if (remaining > 0.12 && isWeb(world, point)) return false;
+            if (to.distanceTo(point) > 0.08 && isWeb(world, point)) return false;
         }
         return true;
     }
