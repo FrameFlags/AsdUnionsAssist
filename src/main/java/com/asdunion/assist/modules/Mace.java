@@ -45,7 +45,6 @@ import net.minecraft.entity.projectile.WindChargeEntity;
 import net.minecraft.entity.projectile.thrown.EnderPearlEntity;
 import net.minecraft.item.Item;
 import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
-import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.item.MaceItem;
@@ -1158,13 +1157,15 @@ public class Mace extends Module {
             InvUtils.swap(slot, false);
             suppressSwap = false;
         }
+        if (mc.player.getInventory().getSelectedSlot() != slot) {
+            abortDoublePop();
+            return;
+        }
         ItemStack held = mc.player.getInventory().getStack(slot);
         if (held.isEmpty() || !(held.getItem() instanceof MaceItem)) {
             abortDoublePop();
             return;
         }
-        mc.player.getInventory().setSelectedSlot(slot);
-        mc.player.networkHandler.sendPacket(new UpdateSelectedSlotC2SPacket(slot));
 
         Vec3d webPoint = webAimPoint(doublePopTarget);
         float yaw = (float) (webPoint != null ? Rotations.getYaw(webPoint) : Rotations.getYaw(doublePopTarget));
