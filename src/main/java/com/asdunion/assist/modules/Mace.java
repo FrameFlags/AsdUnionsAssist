@@ -925,7 +925,11 @@ public class Mace extends Module {
         }
 
         if (doublePopPhase == DoublePopPhase.PRIMED) {
-            if (mc.player.isOnGround() || !canSmash()) {
+            // Never carry a stale primed smash into a later airborne window.
+            if (mc.player.isOnGround() || !canSmash()
+                || doublePopTarget == null || !doublePopTarget.isAlive()
+                || doublePopTarget.distanceTo(mc.player) > doublePopRange.get() + 2.0
+                || ++doublePopTicks > doublePopTimeout.get()) {
                 abortDoublePop();
                 return;
             }
