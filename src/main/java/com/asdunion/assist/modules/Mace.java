@@ -86,6 +86,8 @@ public class Mace extends Module {
     private final SettingGroup sgBreach = settings.createGroup("Breach");
     private final SettingGroup sgDensity = settings.createGroup("Density");
     private final SettingGroup sgDoublePop = settings.createGroup("Spear Mace Double Pop");
+    private final SettingGroup sgElytra = settings.createGroup("Elytra Macing");
+    private final SettingGroup sgFalling = settings.createGroup("Falling Spam");
     private final SettingGroup sgRotations = settings.createGroup("Rotations (Polar KillAura)");
 
     private final Setting<Boolean> doublePopEnabled = sgDoublePop.add(new BoolSetting.Builder()
@@ -232,6 +234,37 @@ public class Mace extends Module {
         .name("min-rotation-reset-timing")
         .description("Polar KillAura MinRotationDifferenceResetTiming.")
         .defaultValue(MinRotationResetTiming.OnSlowDown)
+        .build()
+    );
+
+    private final Setting<Boolean> fallSpam = sgFalling.add(new BoolSetting.Builder()
+        .name("fall-spam")
+        .description("Spam extra mace clicks while falling fast so a laggy server still registers the attribute-swap hit.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Integer> fallSpamClicks = sgFalling.add(new IntSetting.Builder()
+        .name("spam-clicks")
+        .description("Extra attacks to send after the first slam swing.")
+        .defaultValue(3)
+        .min(0).max(10).sliderRange(0, 10)
+        .build()
+    );
+
+    private final Setting<Double> fallSpamSpeed = sgFalling.add(new DoubleSetting.Builder()
+        .name("spam-speed")
+        .description("Minimum downward speed (blocks/sec) before spam clicks are used.")
+        .defaultValue(12.0)
+        .min(0).max(40).sliderRange(0, 30)
+        .build()
+    );
+
+    private final Setting<Integer> fallSpamDelay = sgFalling.add(new IntSetting.Builder()
+        .name("spam-delay")
+        .description("Ticks between spam clicks.")
+        .defaultValue(1)
+        .min(0).max(10).sliderRange(0, 5)
         .build()
     );
 
@@ -468,34 +501,78 @@ public class Mace extends Module {
         .build()
     );
 
-    private final Setting<Boolean> elytraMacing = sgTargeting.add(new BoolSetting.Builder()
+    private final Setting<Boolean> elytraMacing = sgElytra.add(new BoolSetting.Builder()
         .name("elytra-macing")
         .description("While gliding, auto stop flying, lock the nearest target and smash it with the mace - no click needed.")
         .defaultValue(true)
         .build()
     );
 
-    private final Setting<Boolean> elytraChestplateSwap = sgTargeting.add(new BoolSetting.Builder()
+    private final Setting<Boolean> elytraChestplateSwap = sgElytra.add(new BoolSetting.Builder()
         .name("elytra-chestplate-swap")
         .description("At the slam point equip a chestplate to stop gliding, hit, then re-equip the elytra and cancel fall damage.")
         .defaultValue(true)
         .build()
     );
 
-    private final Setting<Boolean> windChargeRescue = sgTargeting.add(new BoolSetting.Builder()
+    private final Setting<Boolean> windChargeRescue = sgElytra.add(new BoolSetting.Builder()
         .name("wind-charge-rescue")
         .description("If the elytra mace hit fails, throw a Wind Charge at the ground to cancel fall damage.")
         .defaultValue(true)
         .build()
     );
 
-    private final Setting<Integer> windChargeDelay = sgTargeting.add(new IntSetting.Builder()
+    private final Setting<Integer> windChargeDelay = sgElytra.add(new IntSetting.Builder()
         .name("wind-charge-delay")
         .description("Ticks to wait after a failed mace hit before throwing the rescue Wind Charge.")
         .defaultValue(4)
         .min(0)
         .max(20)
         .sliderRange(0, 20)
+        .build()
+    );
+
+    private final Setting<Boolean> elytraRockets = sgElytra.add(new BoolSetting.Builder()
+        .name("rockets")
+        .description("Fire fireworks while diving so you build enough downward speed for the slam.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Integer> rocketDelay = sgElytra.add(new IntSetting.Builder()
+        .name("rocket-delay")
+        .description("Ticks between rocket uses while diving.")
+        .defaultValue(4)
+        .min(1).max(40).sliderRange(1, 20)
+        .build()
+    );
+
+    private final Setting<Double> diveSpeed = sgElytra.add(new DoubleSetting.Builder()
+        .name("dive-speed")
+        .description("Downward speed needed before dropping the elytra and slamming.")
+        .defaultValue(12.0)
+        .min(0).max(40).sliderRange(0, 30)
+        .build()
+    );
+
+    private final Setting<Boolean> elytraCrosshairOnly = sgElytra.add(new BoolSetting.Builder()
+        .name("crosshair-only")
+        .description("Only dive at the entity you are actually looking at.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Boolean> instantUnequip = sgElytra.add(new BoolSetting.Builder()
+        .name("instant-unequip")
+        .description("Unequip the elytra on the client immediately and send the server packet without waiting for its ack.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Boolean> elytraAttributeSwap = sgElytra.add(new BoolSetting.Builder()
+        .name("attribute-swap")
+        .description("Swap from the current item to the mace in the same tick as the attack.")
+        .defaultValue(true)
         .build()
     );
 
@@ -537,6 +614,9 @@ public class Mace extends Module {
 
     private float strafeYaw;
     private int strafeTicks;
+    private int fallSpamRemaining;
+    private int fallSpamTimer;
+    private Entity fallSpamTarget;
     private Entity slamTarget;
     private boolean slamStruck;
     private double lastFallDistance;
@@ -556,6 +636,8 @@ public class Mace extends Module {
         resetFallTracking();
         resetElytra();
         strafeTicks = 0;
+        fallSpamRemaining = 0;
+        fallSpamTarget = null;
         rotActive = false;
         rotAttack = null;
         resetDoublePop();
@@ -568,7 +650,7 @@ public class Mace extends Module {
     private void armStrafe(float yaw) {
         if (!strafe.get() || rotationMode.get() != RotationMode.Silent) return;
         strafeYaw = yaw;
-        strafeTicks = 1;
+        strafeTicks = Math.max(strafeTicks, Math.max(1, keepRotation.get() ? resetTicks.get() : 1));
     }
 
     /**
@@ -623,6 +705,7 @@ public class Mace extends Module {
             performSwap(target);
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
+            queueFallSpam(target);
         };
 
         requestRotation(yaw, pitch, rotationMode.get(), attack);
@@ -761,6 +844,46 @@ public class Mace extends Module {
         );
     }
 
+
+    private void queueFallSpam(Entity target) {
+        if (!fallSpam.get() || target == null) return;
+        if (-mc.player.getVelocity().y < fallSpamSpeed.get()) return;
+        fallSpamRemaining = fallSpamClicks.get();
+        fallSpamTarget = target;
+        fallSpamTimer = Math.max(0, fallSpamDelay.get());
+    }
+
+    private void updateFallSpam() {
+        if (fallSpamRemaining <= 0 || fallSpamTarget == null || mc.player == null) return;
+        if (doublePopPhase == DoublePopPhase.CHARGING) return;
+        if (mc.currentScreen != null) return;
+        if (fallSpamTimer-- > 0) return;
+        if (!fallSpamTarget.isAlive() || !webHittableForSlam(fallSpamTarget)) {
+            fallSpamRemaining = 0;
+            fallSpamTarget = null;
+            return;
+        }
+
+        Vec3d aim = webAimPoint(fallSpamTarget);
+        float yaw = (float) (aim != null ? Rotations.getYaw(aim) : Rotations.getYaw(fallSpamTarget));
+        float pitch = (float) (aim != null ? Rotations.getPitch(aim) : Rotations.getPitch(fallSpamTarget, Target.Body));
+        float oldYaw = mc.player.getYaw();
+        float oldPitch = mc.player.getPitch();
+        mc.player.setYaw(yaw);
+        mc.player.setPitch(pitch);
+        mc.player.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(
+            yaw, pitch, mc.player.isOnGround(), mc.player.horizontalCollision));
+
+        performSwap(fallSpamTarget);
+        mc.interactionManager.attackEntity(mc.player, fallSpamTarget);
+        mc.player.swingHand(Hand.MAIN_HAND);
+
+        mc.player.setYaw(oldYaw);
+        mc.player.setPitch(oldPitch);
+
+        fallSpamRemaining--;
+        fallSpamTimer = Math.max(0, fallSpamDelay.get());
+    }
 
     private boolean isValidTarget(Entity entity) {
         return entity != null && entity != mc.player && entity != mc.getCameraEntity()
@@ -1057,6 +1180,7 @@ public class Mace extends Module {
         }
 
         if (strafeTicks > 0) strafeTicks--;
+        updateFallSpam();
 
         updateDoublePop();
         updateElytraMacing();
@@ -1086,7 +1210,7 @@ public class Mace extends Module {
     private void updateElytraMacing() {
         if (elytraCooldown > 0) elytraCooldown--;
 
-        if (!elytraMacing.get() || mc.world == null) {
+        if (!elytraMacing.get() || mc.world == null || mc.player == null) {
             resetElytra();
             return;
         }
@@ -1094,21 +1218,12 @@ public class Mace extends Module {
         switch (elytraState) {
             case Idle -> {
                 if (!mc.player.isGliding() || elytraCooldown > 0) return;
-
-                Entity target = findTarget();
+                Entity target = elytraTargetFromLook();
                 if (target == null) return;
-
-                if (!elytraChestplateSwap.get()) {
-                    // START_FALL_FLYING is a toggle at 1.21.11: sending it while
-                    // gliding stops flight server-side (Meteor's ElytraFly does this).
-                    mc.player.networkHandler.sendPacket(new ClientCommandC2SPacket(mc.player, ClientCommandC2SPacket.Mode.START_FALL_FLYING));
-                    mc.player.setVelocity(0, 0, 0);
-                }
-                rescueThrown = false;
-
                 elytraTarget = target;
                 elytraState = ElytraState.Dropping;
                 elytraTicks = 0;
+                rescueThrown = false;
             }
             case Dropping -> {
                 elytraTicks++;
@@ -1116,18 +1231,19 @@ public class Mace extends Module {
                     resetElytra();
                     return;
                 }
-                // Smash as soon as the fall is high enough, but don't wait
-                // forever if we are too low to build fall distance.
-                if (canSmash() || elytraTicks >= 20) {
-                    elytraAttackConfirmed = false;
-                    elytraTicks = 0;
-                    elytraState = ElytraState.WaitingOutcome;
-
-                    if (elytraChestplateSwap.get() && !equipChestplate()) {
+                if (elytraRockets.get() && elytraTicks % Math.max(1, rocketDelay.get()) == 0) {
+                    fireElytraRocket();
+                }
+                boolean fastEnough = -mc.player.getVelocity().y >= diveSpeed.get();
+                if ((fastEnough && canSmash()) || elytraTicks >= 60) {
+                    if (!dropElytraNow()) {
                         mc.player.networkHandler.sendPacket(new ClientCommandC2SPacket(
                             mc.player, ClientCommandC2SPacket.Mode.START_FALL_FLYING));
                     }
-                    strikeTarget(elytraTarget);
+                    elytraAttackConfirmed = false;
+                    elytraTicks = 0;
+                    elytraState = ElytraState.WaitingOutcome;
+                    elytraStrike(elytraTarget);
                 }
             }
             case WaitingOutcome -> {
@@ -1152,6 +1268,63 @@ public class Mace extends Module {
                 if (mc.player.isOnGround() || elytraTicks > 40) finishElytra();
             }
         }
+    }
+
+    private Entity elytraTargetFromLook() {
+        if (elytraCrosshairOnly.get()) {
+            if (mc.crosshairTarget instanceof EntityHitResult hit && isValidTarget(hit.getEntity())) {
+                return hit.getEntity();
+            }
+            return null;
+        }
+        return findTarget();
+    }
+
+    private void fireElytraRocket() {
+        var rocket = InvUtils.find(Items.FIREWORK_ROCKET);
+        if (!rocket.found()) return;
+        int previous = mc.player.getInventory().getSelectedSlot();
+        if (!InvUtils.swap(rocket.slot(), false)) return;
+        mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
+        InvUtils.swap(previous, false);
+    }
+
+    /** Client-side unequip is immediate; the click packet is sent without waiting for a server ack. */
+    private boolean dropElytraNow() {
+        if (!instantUnequip.get() || !elytraChestplateSwap.get()) return false;
+        int slot = -1;
+        for (int i = 0; i < 9; i++) {
+            ItemStack stack = mc.player.getInventory().getStack(i);
+            if (!stack.isEmpty() && stack.isIn(ItemTags.CHEST_ARMOR)) { slot = i; break; }
+        }
+        if (slot == -1) return false;
+        savedChest = mc.player.getEquippedStack(EquipmentSlot.CHEST).copy();
+        ItemStack chest = mc.player.getInventory().getStack(slot).copy();
+        mc.player.equipStack(EquipmentSlot.CHEST, chest);
+        InvUtils.move().from(slot).toArmor(EquipmentSlot.CHEST.getEntitySlotId());
+        chestEquipped = true;
+        return true;
+    }
+
+    /** Same-tick look + attribute swap + mace hit, aimed at the diving target. */
+    private void elytraStrike(Entity target) {
+        if (target == null || !target.isAlive() || mc.interactionManager == null) return;
+        Vec3d aim = webAimPoint(target);
+        float yaw = (float) (aim != null ? Rotations.getYaw(aim) : Rotations.getYaw(target));
+        float pitch = (float) (aim != null ? Rotations.getPitch(aim) : Rotations.getPitch(target, Target.Body));
+        float oldYaw = mc.player.getYaw();
+        float oldPitch = mc.player.getPitch();
+        mc.player.setYaw(yaw);
+        mc.player.setPitch(pitch);
+        mc.player.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(
+            yaw, pitch, mc.player.isOnGround(), mc.player.horizontalCollision));
+
+        if (elytraAttributeSwap.get()) performSwap(target);
+        mc.interactionManager.attackEntity(mc.player, target);
+        mc.player.swingHand(Hand.MAIN_HAND);
+
+        mc.player.setYaw(oldYaw);
+        mc.player.setPitch(oldPitch);
     }
 
     /** Polar KillAura rotation pipeline: randomized per-tick turn speed, no instant snap. */
@@ -1270,6 +1443,7 @@ public class Mace extends Module {
             performSwap(target, slam);
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
+            if (slam) queueFallSpam(target);
         };
 
         requestRotation(yaw, pitch, mode, attack);
@@ -1287,6 +1461,7 @@ public class Mace extends Module {
             performSwap(target);
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
+            queueFallSpam(target);
         };
 
         requestRotation(yaw, pitch, rotationMode.get(), attack);
