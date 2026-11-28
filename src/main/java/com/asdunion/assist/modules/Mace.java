@@ -615,7 +615,7 @@ public class Mace extends Module {
 
     private enum MinRotationResetTiming { OnStart, OnSlowDown, Always }
 
-    private enum DoublePopPhase { IDLE, WAITING_SPEAR, BREACHED, DENSITY_PRIME, DENSITY_FIRE }
+    private enum DoublePopPhase { IDLE, WAITING_SPEAR, BREACHED }
     private DoublePopPhase doublePopPhase = DoublePopPhase.IDLE;
     private Entity doublePopTarget;
     private float doublePopTargetHealth;
@@ -1043,7 +1043,8 @@ public class Mace extends Module {
 
         Spear spearModule = Modules.get().get(Spear.class);
         if (spearModule == null || !spearModule.isActive()) return false;
-        if (!mc.player.getMainHandStack().isIn(ItemTags.SPEARS)) return false;
+        if (!mc.player.getMainHandStack().isIn(ItemTags.SPEARS)
+            && !mc.player.getOffHandStack().isIn(ItemTags.SPEARS)) return false;
         if (!(target instanceof LivingEntity living) || !isValidTarget(target) || !webHittable(target)) return false;
         double distance = target.distanceTo(mc.player);
         if (distance < 2.0 || distance > doublePopRange.get()) return false;
@@ -1138,25 +1139,6 @@ public class Mace extends Module {
             // Spear helper callback. A health drop is the fallback trigger.
             float health = doublePopTarget instanceof LivingEntity currentTarget ? currentTarget.getHealth() : 0;
             if (health < doublePopTargetHealth - 0.01f) handleSpearAttack(doublePopTarget);
-            return;
-        }
-
-        if (doublePopPhase == DoublePopPhase.BREACHED) {
-            // Prime Density one tick before its hit so the server caches
-            // Density's own attack attributes.
-            suppressSwap = true;
-            InvUtils.swap(doublePopDensitySlot, false);
-            suppressSwap = false;
-            doublePopPhase = DoublePopPhase.DENSITY_PRIME;
-            return;
-        }
-
-        if (doublePopPhase == DoublePopPhase.DENSITY_PRIME) {
-            if (mc.player.isOnGround() || !canSmash()) {
-                abortDoublePop();
-                return;
-            }
-            doublePopPhase = DoublePopPhase.DENSITY_FIRE;
             return;
         }
 
