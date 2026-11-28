@@ -31,6 +31,7 @@ public class AsdUnionsAssist extends MeteorAddon {
         Modules.get().add(new AutoCart());
         Modules.get().add(new Sprint());
         Modules.get().add(new AutoLegitTotem());
+        Modules.get().add(new AutoTotem());
         Modules.get().add(new FastXp());
         Modules.get().add(new LocatorPlayerCoordinateCalculator());
         Modules.get().add(new PerfectWindchargeBoost());
