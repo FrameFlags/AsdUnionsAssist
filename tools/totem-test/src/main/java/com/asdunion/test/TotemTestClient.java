@@ -24,7 +24,7 @@ public class TotemTestClient implements ClientModInitializer {
         mc.execute(() -> ConnectScreen.connect(
             new TitleScreen(),
             mc,
-            ServerAddress.parseString("127.0.0.1:25565"),
+            ServerAddress.parse("127.0.0.1:25565"),
             new ServerInfo("CI", "127.0.0.1:25565", ServerInfo.ServerType.OTHER),
             false,
             null
