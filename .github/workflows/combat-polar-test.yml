@@ -101,14 +101,23 @@ jobs:
           ASD_COMBAT_TEST: '1'
           ASD_CONNECT_TEST: '1'
         run: |
+          openssl genrsa -out /tmp/mock-key.pem 2048
+          openssl pkcs8 -topk8 -nocrypt -in /tmp/mock-key.pem -outform DER | base64 -w0 > /tmp/mock-private.b64
+          openssl rsa -in /tmp/mock-key.pem -pubout -outform DER | base64 -w0 > /tmp/mock-public.b64
           cat > /tmp/mock_mojang.py <<'PY'
+          import base64
           from http.server import BaseHTTPRequestHandler, HTTPServer
+          priv = open('/tmp/mock-private.b64').read().strip()
+          pub = open('/tmp/mock-public.b64').read().strip()
+          body = ('{"keyPair":{"privateKey":"' + priv + '","publicKey":"' + pub + '"},'
+                  '"publicKeySignature":"","expiresAt":"2030-01-01T00:00:00Z",'
+                  '"refreshedAfter":"2030-01-01T00:00:00Z"}').encode()
           class H(BaseHTTPRequestHandler):
               def reply(self):
                   self.send_response(200)
                   self.send_header('Content-Type', 'application/json')
                   self.end_headers()
-                  self.wfile.write(b'{}')
+                  self.wfile.write(body)
               do_GET = reply
               do_POST = reply
               def log_message(self, *a): pass
