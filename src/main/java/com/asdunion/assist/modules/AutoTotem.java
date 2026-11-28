@@ -21,7 +21,7 @@ public class AutoTotem extends Module {
 
     private final Setting<Boolean> strict = sgGeneral.add(new BoolSetting.Builder()
         .name("strict")
-        .description("Only re-equip after a real totem pop (inventory totem count drops by one).")
+        .description("Wait the full pop delay after a real pop. Any empty offhand is still refilled.")
         .defaultValue(true)
         .build()
     );
@@ -152,10 +152,14 @@ public class AutoTotem extends Module {
             return;
         }
 
-        if (state == State.IDLE && cooldown == 0
-            && ((strict.get() && needInitialEquip) || !strict.get() || waitTicks > 0)) {
+        // Keep the offhand topped up regardless of how the totem was lost.
+        // Strict mode only controls how long we wait before the move.
+        boolean hasInventoryTotem = InvUtils.find(Items.TOTEM_OF_UNDYING).found();
+        if (state == State.IDLE && cooldown == 0 && hasInventoryTotem) {
             state = State.WAITING;
-            countdown = Math.max(1, popDelay.get() / 2);
+            countdown = needInitialEquip
+                ? Math.max(1, popDelay.get() / 2)
+                : strict.get() ? Math.max(2, popDelay.get() / 2) : 1;
         }
 
         if (state == State.WAITING && countdown-- <= 0) {
@@ -176,6 +180,12 @@ public class AutoTotem extends Module {
     }
 
     private void attemptMove() {
+        // The offhand or inventory may have changed while we were waiting.
+        if (InvUtils.testInOffHand(Items.TOTEM_OF_UNDYING)) {
+            state = State.IDLE;
+            waitTicks = 0;
+            return;
+        }
         var totem = InvUtils.find(Items.TOTEM_OF_UNDYING);
         if (!totem.found() || totem.count() <= 0) {
             state = State.IDLE;
