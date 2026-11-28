@@ -135,6 +135,8 @@ jobs:
           grep -iE "ASD-TEST|AutoTotem|TOTEM-TEST-CLIENT|ERROR|Exception" /tmp/client.log | tail -40 || true
           echo '=== server log (filtered) ==='
           grep -iE "TOTEM-TEST|ERROR|Exception" /tmp/server.log | tail -60 || true
+          echo '=== full server tail ==='
+          tail -60 /tmp/server.log || true
           echo '=== results ==='
           cat /tmp/totem-results.txt || true
 
