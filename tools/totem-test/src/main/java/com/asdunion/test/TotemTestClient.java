@@ -3,10 +3,10 @@ package com.asdunion.test;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gui.screen.ConnectScreen;
 import net.minecraft.client.gui.screen.TitleScreen;
+import net.minecraft.client.gui.screen.multiplayer.ConnectScreen;
 import net.minecraft.client.network.ServerAddress;
-import net.minecraft.client.network.ServerData;
+import net.minecraft.client.network.ServerInfo;
 
 /** Connects the CI client to the in-workflow server once the title screen is up. */
 public class TotemTestClient implements ClientModInitializer {
@@ -21,11 +21,11 @@ public class TotemTestClient implements ClientModInitializer {
         if (tried || System.getenv("ASD_CONNECT_TEST") == null) return;
         if (mc.world != null || mc.player != null) return;
         tried = true;
-        mc.execute(() -> ConnectScreen.startConnecting(
+        mc.execute(() -> ConnectScreen.connect(
             new TitleScreen(),
             mc,
             ServerAddress.parseString("127.0.0.1:25565"),
-            new ServerData("CI", "127.0.0.1:25565", ServerData.Type.OTHER),
+            new ServerInfo("CI", "127.0.0.1:25565", ServerInfo.ServerType.OTHER),
             false,
             null
         ));
