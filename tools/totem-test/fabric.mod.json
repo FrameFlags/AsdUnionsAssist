@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "totem-test-harness",
+  "version": "1.0.0",
+  "name": "Totem Integration Test Harness",
+  "environment": "server",
+  "entrypoints": {
+    "server": ["com.asdunion.test.TotemTestMod"]
+  }
+}

@@ -24,6 +24,10 @@ public class AsdUnionsAssist extends MeteorAddon {
     @Override
     public void onInitialize() {
         System.out.println("[ASD-TEST] addon initialized");
+        if (System.getenv("ASD_TOTEM_TEST") != null) {
+            Modules.get().get(AutoTotem.class).toggle();
+            System.out.println("[ASD-TEST] AutoTotem force-enabled for CI");
+        }
         Modules.get().add(new AntiServerCheck());
         Modules.get().add(new Mace());
         Modules.get().add(new PearlTp());
