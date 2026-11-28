@@ -634,6 +634,7 @@ public class Mace extends Module {
     public void onDeactivate() {
         restoreOwnSlot();
         resetFallTracking();
+        restoreElytra();
         resetElytra();
         strafeTicks = 0;
         fallSpamRemaining = 0;
@@ -702,6 +703,7 @@ public class Mace extends Module {
             if (!target.isAlive() || target.distanceTo(mc.player) > targetRange.get() + 1.0) return;
             if (!webHittable(target)) return;
 
+            armStrafe((float) yaw);
             performSwap(target);
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
@@ -847,7 +849,7 @@ public class Mace extends Module {
 
     private void queueFallSpam(Entity target) {
         if (!fallSpam.get() || target == null) return;
-        if (-mc.player.getVelocity().y < fallSpamSpeed.get()) return;
+        if (-mc.player.getVelocity().y * 20 < fallSpamSpeed.get()) return;
         fallSpamRemaining = fallSpamClicks.get();
         fallSpamTarget = target;
         fallSpamTimer = Math.max(0, fallSpamDelay.get());
@@ -1211,6 +1213,7 @@ public class Mace extends Module {
         if (elytraCooldown > 0) elytraCooldown--;
 
         if (!elytraMacing.get() || mc.world == null || mc.player == null) {
+            restoreElytra();
             resetElytra();
             return;
         }
@@ -1228,14 +1231,15 @@ public class Mace extends Module {
             case Dropping -> {
                 elytraTicks++;
                 if (elytraTarget == null || !elytraTarget.isAlive()) {
+                    restoreElytra();
                     resetElytra();
                     return;
                 }
                 if (elytraRockets.get() && elytraTicks % Math.max(1, rocketDelay.get()) == 0) {
                     fireElytraRocket();
                 }
-                boolean fastEnough = -mc.player.getVelocity().y >= diveSpeed.get();
-                if ((fastEnough && canSmash()) || elytraTicks >= 60) {
+                boolean fastEnough = -mc.player.getVelocity().y * 20 >= diveSpeed.get();
+                if (fastEnough || (elytraTicks >= 20 && mc.player.fallDistance > slamThreshold.get()) || elytraTicks >= 60) {
                     if (!dropElytraNow()) {
                         mc.player.networkHandler.sendPacket(new ClientCommandC2SPacket(
                             mc.player, ClientCommandC2SPacket.Mode.START_FALL_FLYING));
@@ -1301,7 +1305,9 @@ public class Mace extends Module {
         savedChest = mc.player.getEquippedStack(EquipmentSlot.CHEST).copy();
         ItemStack chest = mc.player.getInventory().getStack(slot).copy();
         mc.player.equipStack(EquipmentSlot.CHEST, chest);
-        InvUtils.move().from(slot).toArmor(EquipmentSlot.CHEST.getEntitySlotId());
+        // Mirror the swap locally so restoreElytra() can find the elytra before server ack.
+        mc.player.getInventory().setStack(slot, savedChest.copy());
+        InvUtils.move().from(slot).toArmor(2);
         chestEquipped = true;
         return true;
     }
@@ -1458,6 +1464,7 @@ public class Mace extends Module {
         Runnable attack = () -> {
             if (!isActive() || mc.player == null || mc.interactionManager == null) return;
             if (!target.isAlive() || !webHittableForSlam(target)) return;
+            armStrafe((float) yaw);
             performSwap(target);
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
