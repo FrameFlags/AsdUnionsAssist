@@ -172,7 +172,10 @@ jobs:
               'quickPlayMultiplayer': '127.0.0.1:25565',
               'jvmArguments': [
                   '-Xmx2G', '-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true',
+                  '-Dminecraft.api.env=custom',
                   '-Dminecraft.api.services.host=http://127.0.0.1:18123',
+                  '-Dminecraft.api.session.host=http://127.0.0.1:18123',
+                  '-Dminecraft.api.profiles.host=http://127.0.0.1:18123',
               ],
           }
           cmd = mllib.command.get_minecraft_command(version, mc_dir, options)
