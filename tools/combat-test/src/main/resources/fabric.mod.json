@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "combat-test-harness",
+  "version": "1.0.0",
+  "name": "Polar-style Combat Integration Test Harness",
+  "environment": "*",
+  "entrypoints": {
+    "server": [
+      "com.asdunion.test.CombatPolarTestMod"
+    ],
+    "client": [
+      "com.asdunion.test.CombatTestClient"
+    ]
+  }
+}

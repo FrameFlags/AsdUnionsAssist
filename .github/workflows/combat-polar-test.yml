@@ -1,0 +1,156 @@
+name: combat-polar-test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  combat-polar-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle 9.5.0
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.5.0"
+
+      - name: Install launcher dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libgl1-mesa-dri libglu1-mesa x11-utils
+          python3 -m venv /tmp/mclvenv
+          /tmp/mclvenv/bin/pip install --quiet minecraft-launcher-lib
+
+      - name: Build add-on
+        run: |
+          gradle build --no-daemon
+          JAR=$(find build/libs -name '*.jar' | grep -v sources | head -1)
+          mkdir -p /tmp/mc/mods
+          cp "$JAR" /tmp/mc/mods/asdunions-assist.jar
+
+      - name: Download Meteor and Fabric API
+        run: |
+          METEOR_METADATA="https://maven.meteordev.org/snapshots/meteordevelopment/meteor-client/1.21.11-SNAPSHOT/maven-metadata.xml"
+          VALUE=$(curl -fsSL "$METEOR_METADATA" | sed -n 's:.*<value>\(1\.21\.11-[^<]*\)</value>.*:\1:p' | head -1)
+          test -n "$VALUE"
+          curl -fsSL -o /tmp/mc/mods/meteor-client.jar \
+            "https://maven.meteordev.org/snapshots/meteordevelopment/meteor-client/1.21.11-SNAPSHOT/meteor-client-${VALUE}.jar"
+          FABRIC_API_URL=$(curl -fsSL 'https://api.modrinth.com/v2/project/fabric-api/version?loaders=%5B%22fabric%22%5D&game_versions=%5B%221.21.11%22%5D' \
+            | jq -r '.[0].files[] | select(.primary == true) | .url' | head -1)
+          test -n "$FABRIC_API_URL"
+          curl -fsSL -o /tmp/fabric-api.jar "$FABRIC_API_URL"
+          cp /tmp/fabric-api.jar /tmp/mc/mods/fabric-api.jar
+
+      - name: Build combat test harness with Loom
+        run: |
+          cd tools/combat-test
+          gradle build --no-daemon
+          JAR=$(find build/libs -name '*.jar' | grep -v sources | head -1)
+          test -s "$JAR"
+          cp "$JAR" /tmp/combat-test-harness.jar
+          cp "$JAR" /tmp/mc/mods/combat-test-harness.jar
+          ls -lh /tmp/combat-test-harness.jar
+
+      - name: Start Fabric server
+        run: |
+          curl -fsSL -o /tmp/fabric-installer.jar https://maven.fabricmc.net/net/fabricmc/fabric-installer/1.1.2/fabric-installer-1.1.2.jar
+          mkdir -p /tmp/combat-server
+          java -jar /tmp/fabric-installer.jar server -mcversion 1.21.11 -dir /tmp/combat-server
+          python3 - <<'PY'
+          import json, urllib.request
+          manifest = json.load(urllib.request.urlopen('https://launchermeta.mojang.com/mc/game/version_manifest_v2.json'))
+          version = next(v for v in manifest['versions'] if v['id'] == '1.21.11')
+          meta = json.load(urllib.request.urlopen(version['url']))
+          urllib.request.urlretrieve(meta['downloads']['server']['url'], '/tmp/combat-server/server.jar')
+          PY
+          mkdir -p /tmp/combat-server/mods
+          cp /tmp/fabric-api.jar /tmp/combat-server/mods/
+          cp /tmp/combat-test-harness.jar /tmp/combat-server/mods/
+          echo 'eula=true' > /tmp/combat-server/eula.txt
+          cat > /tmp/combat-server/server.properties <<'PROP'
+          online-mode=false
+          level-type=minecraft:flat
+          spawn-protection=0
+          max-players=5
+          difficulty=easy
+          PROP
+          rm -f /tmp/combat-results.txt /tmp/server.log
+          cd /tmp/combat-server
+          COMBAT_RESULT_FILE=/tmp/combat-results.txt nohup java -Xmx1G -jar fabric-server-launch.jar nogui > /tmp/server.log 2>&1 &
+          echo $! > /tmp/server.pid
+          for i in $(seq 1 60); do
+            grep -q "Done (" /tmp/server.log && break
+            sleep 1
+          done
+          grep -q "Done (" /tmp/server.log
+          grep -i "COMBAT-TEST" /tmp/server.log | head -5 || true
+
+      - name: Launch real client and run scripted combat
+        env:
+          ASD_COMBAT_TEST: '1'
+          ASD_CONNECT_TEST: '1'
+        run: |
+          cat > /tmp/launch_client.py <<'PY'
+          import subprocess, uuid
+          import minecraft_launcher_lib as mllib
+
+          mc_dir = '/tmp/mc'
+          open('/tmp/mc/quickplay.json', 'w').write('{}')
+          version = '1.21.11'
+          loader = mllib.fabric.get_latest_loader_version()
+          mllib.fabric.install_fabric(version, mc_dir, loader_version=loader)
+          version = f'fabric-loader-{loader}-{version}'
+          options = {
+              'username': 'AsdTestBot',
+              'uuid': str(uuid.uuid4()),
+              'token': '',
+              'launcherName': 'asd-combat-ci',
+              'jvmArguments': ['-Xmx2G', '-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true'],
+          }
+          cmd = mllib.command.get_minecraft_command(version, mc_dir, options)
+          with open('/tmp/client.log', 'w') as log:
+              proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=mc_dir)
+              try:
+                  proc.wait(timeout=240)
+              except subprocess.TimeoutExpired:
+                  proc.terminate()
+                  try:
+                      proc.wait(timeout=20)
+                  except subprocess.TimeoutExpired:
+                      proc.kill()
+          print('client exit code', proc.returncode, flush=True)
+          PY
+          timeout 300s xvfb-run -a -s '-screen 0 1280x720x24' /tmp/mclvenv/bin/python /tmp/launch_client.py
+          echo '=== client log (filtered) ==='
+          grep -iE "COMBAT-TEST|Mace|ERROR|Exception" /tmp/client.log | tail -60 || true
+          echo '=== server log (filtered) ==='
+          grep -iE "COMBAT-TEST|ERROR|Exception" /tmp/server.log | tail -80 || true
+          echo '=== results ==='
+          cat /tmp/combat-results.txt || true
+
+      - name: Assert zero detector flags and all three mace hits
+        run: |
+          test -f /tmp/combat-results.txt
+          grep -q "\[COMBAT-TEST\] RESULT PASS flags=0 breach=1 slam=1 elytra=1" /tmp/combat-results.txt
+          echo "combat harness passed"
+
+      - name: Upload logs and results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: combat-test-logs
+          path: |
+            /tmp/client.log
+            /tmp/server.log
+            /tmp/combat-results.txt
+          if-no-files-found: warn
