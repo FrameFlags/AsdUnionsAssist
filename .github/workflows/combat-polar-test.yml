@@ -101,20 +101,36 @@ jobs:
           ASD_COMBAT_TEST: '1'
           ASD_CONNECT_TEST: '1'
         run: |
-          openssl genrsa -out /tmp/mock-key.pem 2048
-          openssl pkcs8 -topk8 -nocrypt -in /tmp/mock-key.pem -outform DER | base64 -w0 > /tmp/mock-private.b64
-          openssl rsa -in /tmp/mock-key.pem -pubout -outform DER -out /tmp/mock-public.der
-          base64 -w0 /tmp/mock-public.der > /tmp/mock-public.b64
-          openssl dgst -sha1 -sign /tmp/mock-key.pem -out /tmp/mock-signature.bin /tmp/mock-public.der
+          MOCK_UUID=$(python3 -c 'import uuid; print(uuid.uuid4())')
+          echo "$MOCK_UUID" > /tmp/mock-uuid.txt
+          openssl genrsa -traditional -out /tmp/mock-key.pem 2048
+          openssl rsa -in /tmp/mock-key.pem -RSAPublicKey_out -outform DER -out /tmp/mock-public.der
+          openssl rsa -in /tmp/mock-key.pem -out /tmp/mock-private.pem
+          openssl rsa -in /tmp/mock-key.pem -RSAPublicKey_out -out /tmp/mock-public.pem
+          python3 - <<'PY'
+          import struct, uuid
+          from datetime import datetime, timezone
+          u = uuid.UUID(open('/tmp/mock-uuid.txt').read().strip())
+          expires_ms = int(datetime(2030, 1, 1, tzinfo=timezone.utc).timestamp() * 1000)
+          der = open('/tmp/mock-public.der', 'rb').read()
+          open('/tmp/mock-sign.bin', 'wb').write(
+              struct.pack('>QQQ', u.int >> 64, u.int & (2**64 - 1), expires_ms) + der)
+          PY
+          openssl dgst -sha1 -sign /tmp/mock-key.pem -out /tmp/mock-signature.bin /tmp/mock-sign.bin
           base64 -w0 /tmp/mock-signature.bin > /tmp/mock-signature.b64
           cat > /tmp/mock_mojang.py <<'PY'
+          import json
           from http.server import BaseHTTPRequestHandler, HTTPServer
-          priv = open('/tmp/mock-private.b64').read().strip()
-          pub = open('/tmp/mock-public.b64').read().strip()
-          sig = open('/tmp/mock-signature.b64').read().strip()
-          body = ('{"keyPair":{"privateKey":"' + priv + '","publicKey":"' + pub + '"},'
-                  '"publicKeySignature":"' + sig + '","expiresAt":"2030-01-01T00:00:00Z",'
-                  '"refreshedAfter":"2030-01-01T00:00:00Z"}').encode()
+          body = json.dumps({
+              'keyPair': {
+                  'privateKey': open('/tmp/mock-private.pem').read(),
+                  'publicKey': open('/tmp/mock-public.pem').read(),
+              },
+              'publicKeySignature': '',
+              'publicKeySignatureV2': open('/tmp/mock-signature.b64').read().strip(),
+              'expiresAt': '2030-01-01T00:00:00Z',
+              'refreshedAfter': '2030-01-01T00:00:00Z',
+          }).encode()
           class H(BaseHTTPRequestHandler):
               def reply(self):
                   self.send_response(200)
@@ -140,7 +156,7 @@ jobs:
           version = f'fabric-loader-{loader}-{version}'
           options = {
               'username': 'AsdTestBot',
-              'uuid': str(uuid.uuid4()),
+              'uuid': open('/tmp/mock-uuid.txt').read().strip(),
               'token': '',
               'launcherName': 'asd-combat-ci',
               'jvmArguments': [
