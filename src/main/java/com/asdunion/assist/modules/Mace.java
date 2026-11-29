@@ -82,6 +82,7 @@ public class Mace extends Module {
         Dropping,
         Diving,
         WaitingOutcome,
+        Relaunching,
         Rescuing
     }
 
@@ -607,6 +608,30 @@ public class Mace extends Module {
         .build()
     );
 
+    private final Setting<Boolean> elytraRepeat = sgElytra.add(new BoolSetting.Builder()
+        .name("repeat-elytra")
+        .description("After a Wind Burst hit, re-equip the elytra and dive at the target again.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Integer> elytraMaxRepeats = sgElytra.add(new IntSetting.Builder()
+        .name("max-repeats")
+        .description("0 means repeat forever.")
+        .defaultValue(0)
+        .min(0).max(50).sliderRange(0, 20)
+        .visible(elytraRepeat::get)
+        .build()
+    );
+
+    private final Setting<Integer> elytraRotationTicks = sgElytra.add(new IntSetting.Builder()
+        .name("rotation-ticks")
+        .description("Ticks used to turn toward the target while diving. Higher is smoother against strict rotation checks.")
+        .defaultValue(3)
+        .min(1).max(10).sliderRange(1, 8)
+        .build()
+    );
+
     private boolean wasOnGround = true;
     private float peakFall;
     private int landingGrace;
@@ -637,6 +662,8 @@ public class Mace extends Module {
     private int elytraSpamTimer;
     private boolean elytraDropped;
     private boolean elytraWeaponPrimed;
+    private int savedChestSlot = -1;
+    private int elytraRepeats;
     private ItemStack savedChest;
     private boolean chestEquipped;
     private boolean rescueThrown;
@@ -1360,7 +1387,7 @@ public class Mace extends Module {
                     elytraTicks = 0;
                     return;
                 }
-                elytraAimAt(elytraTarget);
+                elytraAimSmooth(elytraTarget);
                 boolean inReach = elytraTarget.distanceTo(mc.player) <= doublePopRange.get();
                 boolean falling = !mc.player.isOnGround() && !mc.player.isGliding()
                     && mc.player.fallDistance > slamThreshold.get();
@@ -1376,7 +1403,15 @@ public class Mace extends Module {
             case WaitingOutcome -> {
                 elytraTicks++;
                 if (elytraAttackConfirmed) {
-                    finishElytra();
+                    elytraRepeats++;
+                    boolean limitReached = elytraMaxRepeats.get() > 0
+                        && elytraRepeats >= elytraMaxRepeats.get();
+                    if (!elytraRepeat.get() || limitReached) {
+                        finishElytra();
+                    } else {
+                        elytraTicks = 0;
+                        elytraState = ElytraState.Relaunching;
+                    }
                     return;
                 }
                 if (elytraSpamLeft > 0
@@ -1399,6 +1434,28 @@ public class Mace extends Module {
                         finishElytra();
                     }
                 }
+            }
+            case Relaunching -> {
+                elytraTicks++;
+                boolean boosted = mc.player.getVelocity().y > 0.05;
+                if (elytraTicks < 3 && !boosted) return;
+                restoreElytra();
+                if (elytraTicks <= 4) return;
+                fireElytraRocket();
+                if (elytraTarget == null || !elytraTarget.isAlive()) {
+                    Entity next = elytraTargetFromLook();
+                    if (next == null) {
+                        finishElytra();
+                        return;
+                    }
+                    elytraTarget = next;
+                }
+                elytraCooldown = 0;
+                elytraDropped = false;
+                elytraWeaponPrimed = false;
+                elytraAttackConfirmed = false;
+                elytraTicks = 0;
+                elytraState = ElytraState.Dropping;
             }
             case Rescuing -> {
                 elytraTicks++;
@@ -1434,7 +1491,14 @@ public class Mace extends Module {
             ItemStack stack = mc.player.getInventory().getStack(i);
             if (!stack.isEmpty() && stack.isIn(ItemTags.CHEST_ARMOR)) { slot = i; break; }
         }
+        if (slot == -1) {
+            for (int i = 9; i < mc.player.getInventory().size(); i++) {
+                ItemStack stack = mc.player.getInventory().getStack(i);
+                if (!stack.isEmpty() && stack.isIn(ItemTags.CHEST_ARMOR)) { slot = i; break; }
+            }
+        }
         if (slot == -1) return false;
+        savedChestSlot = slot;
         savedChest = mc.player.getEquippedStack(EquipmentSlot.CHEST).copy();
         ItemStack chest = mc.player.getInventory().getStack(slot).copy();
         mc.player.equipStack(EquipmentSlot.CHEST, chest);
@@ -1446,6 +1510,14 @@ public class Mace extends Module {
     }
 
     /** Same-tick look + attribute swap + mace hit, aimed at the diving target. */
+    private void elytraAimSmooth(Entity target) {
+        if (target == null || mc.player == null) return;
+        Vec3d aim = webAimPoint(target);
+        float yaw = (float) (aim != null ? Rotations.getYaw(aim) : Rotations.getYaw(target));
+        float pitch = (float) (aim != null ? Rotations.getPitch(aim) : Rotations.getPitch(target, Target.Body));
+        Rotations.rotate(yaw, pitch, Math.max(1, elytraRotationTicks.get()), true);
+    }
+
     private void elytraAimAt(Entity target) {
         if (target == null || mc.player == null) return;
         Vec3d aim = webAimPoint(target);
@@ -1690,10 +1762,14 @@ public class Mace extends Module {
 
     private void restoreElytra() {
         if (mc.player == null || mc.interactionManager == null || savedChest == null) return;
-        int slot = -1;
-        for (int i = 0; i < 9; i++) {
-            ItemStack stack = mc.player.getInventory().getStack(i);
-            if (!stack.isEmpty() && stack.getItem() == savedChest.getItem()) { slot = i; break; }
+        int slot = savedChestSlot;
+        if (slot < 0 || slot >= mc.player.getInventory().size()
+            || mc.player.getInventory().getStack(slot).isEmpty()) {
+            slot = -1;
+            for (int i = 0; i < mc.player.getInventory().size(); i++) {
+                ItemStack stack = mc.player.getInventory().getStack(i);
+                if (!stack.isEmpty() && stack.getItem() == savedChest.getItem()) { slot = i; break; }
+            }
         }
         if (slot == -1) return;
         int previous = mc.player.getInventory().getSelectedSlot();
@@ -1702,10 +1778,12 @@ public class Mace extends Module {
         InvUtils.swap(previous, false);
         chestEquipped = false;
         savedChest = null;
+        savedChestSlot = -1;
     }
 
     private void resetElytra() {
         elytraState = ElytraState.Idle;
+        elytraRepeats = 0;
         elytraTarget = null;
         elytraTicks = 0;
         elytraAttackConfirmed = false;
