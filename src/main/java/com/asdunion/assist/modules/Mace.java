@@ -774,6 +774,7 @@ public class Mace extends Module {
             if (!target.isAlive() || !FriendManager.shouldAttack(target)) return;
 
             performSwap(target);
+            if (!holdingMace()) return;
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
             queueFallSpam(target);
@@ -873,7 +874,21 @@ public class Mace extends Module {
         }
         slamTarget = target;
 
-        if (mc.player.isOnGround() || !canSmash()) return;
+        if (mc.player.isOnGround()) return;
+
+        if (!canSmash()) {
+            // FDP-style preparation: start the legitimate turn as soon as the
+            // fall is deep enough to reach slam height, but do not strike yet.
+            if (mc.player.fallDistance >= slamThreshold.get() * 0.5) {
+                Vec3d point = webAimPoint(target);
+                double yaw = point != null ? Rotations.getYaw(point) : Rotations.getYaw(target);
+                double pitch = point != null ? Rotations.getPitch(point) : Rotations.getPitch(target, Target.Body);
+                armStrafe((float) yaw);
+                requestRotation(yaw, pitch, rotationMode.get(), null);
+            }
+            return;
+        }
+
         slamStruck = true;
         strikeTarget(target);
     }
@@ -1245,6 +1260,7 @@ public class Mace extends Module {
             yaw, pitch, mc.player.isOnGround(), mc.player.horizontalCollision));
 
         if (!FriendManager.shouldAttack(doublePopTarget)) return;
+        if (doublePopTarget.distanceTo(mc.player) > targetRange.get() + 1.0) return;
         mc.interactionManager.attackEntity(mc.player, doublePopTarget);
         mc.player.swingHand(Hand.MAIN_HAND);
 
@@ -1615,15 +1631,15 @@ public class Mace extends Module {
     }
 
     /** Polar KillAura rotation pipeline: randomized per-tick turn speed, no instant snap. */
-    private void requestRotation(double yaw, double pitch, RotationMode mode, Runnable attack, boolean requireFall) {
+    private void requestRotation(double yaw, double pitch, RotationMode mode, Runnable attack) {
         if (mc.player == null) return;
-        if (requireFall && !readyToSlam()) {
-            rotActive = false;
-            rotAttack = null;
+        if (rotActive && Math.abs(MathHelper.wrapDegrees(yaw - rotTargetYaw)) < 1.0
+            && Math.abs(pitch - rotTargetPitch) < 1.0) {
+            // A pre-rotation may already be running. Never drop a real strike
+            // callback just because the angles already match.
+            if (attack != null) rotAttack = attack;
             return;
         }
-        if (rotActive && Math.abs(MathHelper.wrapDegrees(yaw - rotTargetYaw)) < 1.0
-            && Math.abs(pitch - rotTargetPitch) < 1.0) return;
         if (!polarRotations.get() || mode == RotationMode.None) {
             applyImmediateRotation(yaw, pitch, mode, attack);
             return;
@@ -1653,14 +1669,15 @@ public class Mace extends Module {
     }
 
     private void applyImmediateRotation(double yaw, double pitch, RotationMode mode, Runnable attack) {
+        Runnable callback = attack != null ? attack : () -> {};
         switch (mode) {
-            case Silent -> Rotations.rotate(yaw, pitch, 100, true, attack);
+            case Silent -> Rotations.rotate(yaw, pitch, 100, true, callback);
             case Client -> {
                 mc.player.setYaw((float) yaw);
                 mc.player.setPitch((float) pitch);
-                Rotations.rotate(yaw, pitch, 100, true, attack);
+                Rotations.rotate(yaw, pitch, 100, true, callback);
             }
-            case None -> attack.run();
+            case None -> callback.run();
         }
     }
 
@@ -1710,7 +1727,8 @@ public class Mace extends Module {
             rotActive = false;
             Runnable attack = rotAttack;
             rotAttack = null;
-            Rotations.rotate(rotTargetYaw, rotTargetPitch, 1, rotClientSide, attack);
+            Rotations.rotate(rotTargetYaw, rotTargetPitch, 1, rotClientSide,
+                attack != null ? attack : () -> {});
             return;
         }
         if (slowEnough || rotTick > 60) {
@@ -1718,7 +1736,8 @@ public class Mace extends Module {
             Runnable attack = rotAttack;
             rotAttack = null;
             int hold = Math.max(1, keepRotation.get() ? resetTicks.get() : 1);
-            Rotations.rotate(rotTargetYaw, rotTargetPitch, hold, rotClientSide, attack);
+            Rotations.rotate(rotTargetYaw, rotTargetPitch, hold, rotClientSide,
+                attack != null ? attack : () -> {});
         }
     }
 
@@ -1739,7 +1758,7 @@ public class Mace extends Module {
             if (slam) queueFallSpam(target);
         };
 
-        requestRotation(yaw, pitch, mode, attack, false);
+        requestRotation(yaw, pitch, mode, attack);
     }
 
     private void strikeTarget(Entity target) {
@@ -1750,17 +1769,16 @@ public class Mace extends Module {
         armStrafe((float) yaw);
 
         Runnable attack = () -> {
-            if (!isActive() || mc.player == null || mc.interactionManager == null) return;
-            if (!target.isAlive() || !webHittableForSlam(target)) return;
+            if (!slamStrikeValid(target)) return;
             armStrafe((float) yaw);
-            if (!FriendManager.shouldAttack(target)) return;
             performSwap(target);
+            if (!holdingMace() || !slamStrikeValid(target)) return;
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
             queueFallSpam(target);
         };
 
-        requestRotation(yaw, pitch, rotationMode.get(), attack, true);
+        requestRotation(yaw, pitch, rotationMode.get(), attack);
     }
 
     /** Meteor NoFall-style wind charge throw: aim at the ground below and use it. */
@@ -1892,6 +1910,22 @@ public class Mace extends Module {
     }
 
     // ── Smash detection & mace selection ──────────────────────────────────────
+
+    /** Re-check everything that can change while a smoothed rotation is converging. */
+    private boolean slamStrikeValid(Entity target) {
+        return isActive() && mc.player != null && mc.interactionManager != null && mc.world != null
+            && target != null && target.isAlive()
+            && (!mc.player.isOnGround() || landingGrace > 0)
+            && target.distanceTo(mc.player) <= targetRange.get() + 1.0
+            && webHittableForSlam(target)
+            && FriendManager.shouldAttack(target);
+    }
+
+    /** The attribute swap only counts if the intended mace is actually in hand. */
+    private boolean holdingMace() {
+        if (mc.player == null) return false;
+        return mc.player.getMainHandStack().getItem() instanceof MaceItem;
+    }
 
     private boolean canSmash() {
         if (mc.player.isGliding() || mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING)) return false;
