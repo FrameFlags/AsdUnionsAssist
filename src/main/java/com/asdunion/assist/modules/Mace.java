@@ -1515,7 +1515,7 @@ public class Mace extends Module {
         Vec3d aim = webAimPoint(target);
         float yaw = (float) (aim != null ? Rotations.getYaw(aim) : Rotations.getYaw(target));
         float pitch = (float) (aim != null ? Rotations.getPitch(aim) : Rotations.getPitch(target, Target.Body));
-        Rotations.rotate(yaw, pitch, Math.max(1, elytraRotationTicks.get()), true);
+        Rotations.rotate(yaw, pitch, Math.max(1, elytraRotationTicks.get()), () -> {});
     }
 
     private void elytraAimAt(Entity target) {
