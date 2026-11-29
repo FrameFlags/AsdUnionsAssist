@@ -1373,6 +1373,10 @@ public class Mace extends Module {
                 if (elytraRockets.get() && elytraTicks % Math.max(1, rocketDelay.get()) == 0) {
                     fireElytraRocket();
                 }
+                if (elytraTicks > 200) {
+                    finishElytra();
+                    return;
+                }
                 // Stop gliding while there is still enough height to build a
                 // real smash. The strike itself happens later, in Diving.
                 boolean closeEnough = elytraTarget.distanceTo(mc.player) <= doublePopRange.get() + 6.0
@@ -1468,6 +1472,10 @@ public class Mace extends Module {
                 boolean boosted = mc.player.getVelocity().y > 0.05;
                 if (elytraTicks < 3 && !boosted) return;
                 restoreElytra();
+                if (mc.player.getEquippedStack(EquipmentSlot.CHEST).isEmpty()) {
+                    finishElytra();
+                    return;
+                }
                 if (elytraTicks <= 4) return;
                 fireElytraRocket();
                 if (elytraTarget == null || !elytraTarget.isAlive()) {
