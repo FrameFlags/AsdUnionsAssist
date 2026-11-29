@@ -2234,7 +2234,9 @@ public class Mace extends Module {
         double error = Math.max(0.0, aimRandomness.get() * 2.0);
         yaw += ThreadLocalRandom.current().nextDouble(-error, error);
         pitch += ThreadLocalRandom.current().nextDouble(-error, error);
-        armStrafe((float) yaw);
+        float aimYaw = (float) yaw;
+        float aimPitch = (float) pitch;
+        armStrafe(aimYaw);
 
         Runnable attack = () -> {
             debugHit("callback-" + target.getId(), "rotation callback fired for " + target.getId());
@@ -2243,7 +2245,7 @@ public class Mace extends Module {
                     + " fall=" + round1(mc.player.fallDistance) + " distance=" + round1(target.distanceTo(mc.player)));
                 return;
             }
-            armStrafe((float) yaw);
+            armStrafe(aimYaw);
             performSwap(target);
             if (!holdingMace()) {
                 debugHit("holding", "no mace in hand after swap");
@@ -2266,7 +2268,7 @@ public class Mace extends Module {
         debugHit("rotation-request-" + target.getId(), "REQUEST target=" + target.getId()
             + " yaw=" + round1(yaw) + " pitch=" + round1(pitch) + " mode=" + rotationMode.get()
             + " rotActive=" + rotActive + " fall=" + round1(mc.player.fallDistance));
-        requestRotation(yaw, pitch, rotationMode.get(), attack);
+        requestRotation(aimYaw, aimPitch, rotationMode.get(), attack);
     }
 
     /** Meteor NoFall-style wind charge throw: aim at the ground below and use it. */
