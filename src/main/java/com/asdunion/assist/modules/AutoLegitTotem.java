@@ -8,6 +8,7 @@ import meteordevelopment.meteorclient.settings.IntSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Module;
+import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.player.FindItemResult;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.meteorclient.utils.player.PlayerUtils;
@@ -105,7 +106,12 @@ public class AutoLegitTotem extends Module {
 
     @Override
     public void onActivate() {
-        warning("Turn off AutoTotem and Meteor's AutoTotem; this module owns the offhand.");
+        Module prime = Modules.get().get(AutoTotem.class);
+        if (prime != null && prime.isActive()) {
+            prime.toggle();
+            warning("Disabled AutoTotem; the legacy sequence cannot run alongside it.");
+        }
+        warning("Turn off Meteor's AutoTotem; this module owns the offhand.");
         resetTracking();
         needInitial = true;
     }

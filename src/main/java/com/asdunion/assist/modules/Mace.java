@@ -346,6 +346,13 @@ public class Mace extends Module {
         .build()
     );
 
+    private final Setting<Boolean> autoSlam = sgGeneral.add(new BoolSetting.Builder()
+        .name("auto-slam")
+        .description("Automatically acquire targets and deliver mace slams whenever possible without clicking.")
+        .defaultValue(true)
+        .build()
+    );
+
     private final Setting<Boolean> alwaysHit = sgGeneral.add(new BoolSetting.Builder()
         .name("always-hit")
         .description("While falling, a left click auto-aims with the KillAura targeter and hits the entity you are looking at.")
@@ -587,6 +594,13 @@ public class Mace extends Module {
     private final Setting<Boolean> elytraMacing = sgElytra.add(new BoolSetting.Builder()
         .name("elytra-macing")
         .description("While gliding, auto stop flying, lock the nearest target and smash it with the mace - no click needed.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Boolean> elytraAutoHit = sgElytra.add(new BoolSetting.Builder()
+        .name("elytra-auto-hit")
+        .description("Automatically deliver the mace strike during an elytra dive (no click required).")
         .defaultValue(true)
         .build()
     );
@@ -930,13 +944,13 @@ public class Mace extends Module {
         if (fallDrop > 1.0f) slamStruck = false;
         if (mc.player.getVelocity().y > 0.5) slamStruck = false;
 
-        if (!slamOnHeight.get() || !isActive()) return;
+        if ((!slamOnHeight.get() && !autoSlam.get()) || !isActive()) return;
         if (doublePopPhase != DoublePopPhase.IDLE) return;
         if (mc.player.isOnGround()) slamStruck = false;
         if (slamStruck || mc.player.isGliding() || mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING)) return;
         if (elytraMacing.get() && elytraState != ElytraState.Idle) return;
 
-        Entity target = findTarget();
+        Entity target = autoSlam.get() ? findTarget(targetRange.get(), 180.0, true) : findTarget();
         if (target == null || !target.isAlive()) {
             cancelRotationStrike();
             return;
@@ -1805,6 +1819,7 @@ public class Mace extends Module {
     }
 
     private void elytraStrike(Entity target) {
+        if (!elytraAutoHit.get()) return;
         if (target == null || !target.isAlive() || mc.interactionManager == null) return;
         float oldYaw = mc.player.getYaw();
         float oldPitch = mc.player.getPitch();
