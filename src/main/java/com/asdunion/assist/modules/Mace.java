@@ -285,6 +285,29 @@ public class Mace extends Module {
         .build()
     );
 
+    private final Setting<Boolean> maceSpamFallback = sgFalling.add(new BoolSetting.Builder()
+        .name("mace-spam-fallback")
+        .description("At a deep enough fall, hold a mace and spam clicks instead of waiting for the perfect attribute swap.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Double> maceSpamHeight = sgFalling.add(new DoubleSetting.Builder()
+        .name("mace-spam-height")
+        .description("Fall distance in blocks before the mace spam fallback takes over.")
+        .defaultValue(5.0)
+        .min(0).max(50).sliderRange(0, 20)
+        .build()
+    );
+
+    private final Setting<Integer> maceSpamDelay = sgFalling.add(new IntSetting.Builder()
+        .name("mace-spam-delay")
+        .description("Ticks between spam clicks in the fallback.")
+        .defaultValue(1)
+        .min(0).max(10).sliderRange(0, 5)
+        .build()
+    );
+
     private final Setting<HoldItem> holdItem = sgGeneral.add(new EnumSetting.Builder<HoldItem>()
         .name("requires-holding")
         .description("Only swap/auto-aim while holding this item type. Sword by default; Any always runs.")
@@ -699,6 +722,11 @@ public class Mace extends Module {
     private int fallSpamRemaining;
     private int fallSpamTimer;
     private Entity fallSpamTarget;
+    private boolean maceSpamActive;
+    private Entity maceSpamTarget;
+    private int maceSpamTimer;
+    private int maceSpamOriginalSlot = -1;
+    private int maceSpamSelectedSlot = -1;
     private Entity slamTarget;
     private boolean slamStruck;
     private double lastFallDistance;
@@ -714,6 +742,7 @@ public class Mace extends Module {
 
     @Override
     public void onDeactivate() {
+        stopMaceSpam();
         restoreOwnSlot();
         resetFallTracking();
         if (!restoreAndVerifyElytra()) elytraRestorePending = true;
@@ -882,6 +911,11 @@ public class Mace extends Module {
 
         if (mc.player.isOnGround()) return;
 
+        if (maceSpamFallback.get() && mc.player.fallDistance >= maceSpamHeight.get()
+            && startMaceSpam(target)) {
+            return;
+        }
+
         if (!canSmash()) {
             // FDP-style preparation: start the legitimate turn as soon as the
             // fall is deep enough to reach slam height, but do not strike yet.
@@ -963,7 +997,93 @@ public class Mace extends Module {
     }
 
 
+    /** Hold a mace and click repeatedly once the fall is deep enough. */
+    private boolean startMaceSpam(Entity target) {
+        if (!maceSpamFallback.get() || target == null || mc.player == null) return false;
+        if (maceSpamActive && maceSpamTarget == target) return true;
+        if (maceSpamActive) stopMaceSpam();
+
+        if (awaitingBack) restoreOwnSlot();
+        int slot = findMaceSlot(true);
+        if (slot == -1) slot = findAnyMaceSlot();
+        if (slot == -1) return false;
+
+        maceSpamSelectedSlot = slot;
+        int current = mc.player.getInventory().getSelectedSlot();
+        if (current != slot) {
+            maceSpamOriginalSlot = current;
+            if (!InvUtils.swap(slot, false)) {
+                maceSpamOriginalSlot = -1;
+                return false;
+            }
+        }
+
+        maceSpamActive = true;
+        maceSpamTarget = target;
+        maceSpamTimer = 0;
+        slamStruck = true;
+        cancelRotationStrike();
+        fallSpamRemaining = 0;
+        fallSpamTarget = null;
+        return true;
+    }
+
+    private void updateMaceSpam() {
+        if (!maceSpamActive) return;
+        if (!isActive() || mc.player == null || mc.interactionManager == null) {
+            stopMaceSpam();
+            return;
+        }
+        if (mc.player.isOnGround() || mc.player.isGliding()
+            || mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING)
+            || mc.player.getVelocity().y >= 0) {
+            stopMaceSpam();
+            return;
+        }
+
+        Entity target = maceSpamTarget;
+        if (target == null || !target.isAlive() || !webHittableForSlam(target)
+            || !FriendManager.shouldAttack(target)) {
+            stopMaceSpam();
+            return;
+        }
+        if (!holdingMace()) {
+            stopMaceSpam();
+            return;
+        }
+        if (doublePopPhase != DoublePopPhase.IDLE || (elytraMacing.get() && elytraState != ElytraState.Idle)) {
+            stopMaceSpam();
+            return;
+        }
+        if (maceSpamTimer-- > 0) return;
+
+        Vec3d aim = webAimPoint(target);
+        float yaw = (float) (aim != null ? Rotations.getYaw(aim) : Rotations.getYaw(target));
+        float pitch = (float) (aim != null ? Rotations.getPitch(aim) : Rotations.getPitch(target, Target.Body));
+        mc.player.setYaw(yaw);
+        mc.player.setPitch(pitch);
+        mc.player.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(
+            yaw, pitch, mc.player.isOnGround(), mc.player.horizontalCollision));
+
+        mc.interactionManager.attackEntity(mc.player, target);
+        mc.player.swingHand(Hand.MAIN_HAND);
+        maceSpamTimer = Math.max(0, maceSpamDelay.get());
+    }
+
+    private void stopMaceSpam() {
+        maceSpamActive = false;
+        maceSpamTarget = null;
+        maceSpamTimer = 0;
+        if (maceSpamOriginalSlot != -1 && mc.player != null
+            && mc.player.getInventory().getSelectedSlot() == maceSpamSelectedSlot) {
+            InvUtils.swap(maceSpamOriginalSlot, false);
+        }
+        maceSpamOriginalSlot = -1;
+        maceSpamSelectedSlot = -1;
+    }
+
     private void queueFallSpam(Entity target) {
+        if (maceSpamActive) return;
         if (!fallSpam.get() || target == null) return;
         if (-mc.player.getVelocity().y * 20 < fallSpamSpeed.get()) return;
         fallSpamRemaining = fallSpamClicks.get();
@@ -1341,6 +1461,8 @@ public class Mace extends Module {
         }
 
         if (strafeTicks > 0) strafeTicks--;
+        updateMaceSpam();
+        if (maceSpamActive) return;
         updateFallSpam();
 
         updateTriplePop();
