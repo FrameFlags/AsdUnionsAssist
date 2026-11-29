@@ -375,12 +375,17 @@ public class Spear extends Module {
         if (mc.player == null || mc.interactionManager == null) return;
         ItemStack stack = mc.player.getMainHandStack();
         PiercingWeaponComponent piercing = stack.get(DataComponentTypes.PIERCING_WEAPON);
-        if (piercing != null) {
-            if (target == null || !FriendManager.shouldAttack(target) || friendInPiercingLine(target)) return;
-            mc.interactionManager.attackWithPiercingWeapon(piercing);
-        } else if (target != null) {
-            if (!FriendManager.shouldAttack(target)) return;
-            mc.interactionManager.attackEntity(mc.player, target);
+        Mace.suppressAttackSwap(true);
+        try {
+            if (piercing != null) {
+                if (target == null || !FriendManager.shouldAttack(target) || friendInPiercingLine(target)) return;
+                mc.interactionManager.attackWithPiercingWeapon(piercing);
+            } else if (target != null) {
+                if (!FriendManager.shouldAttack(target)) return;
+                mc.interactionManager.attackEntity(mc.player, target);
+            }
+        } finally {
+            Mace.suppressAttackSwap(false);
         }
         mc.player.swingHand(Hand.MAIN_HAND);
         if (target != null) Mace.onSpearStab(target);

@@ -1579,6 +1579,12 @@ public class Mace extends Module {
         return mace != null && mace.doublePopPhase == DoublePopPhase.WAITING_SPEAR;
     }
 
+    /** Prevent Mace's generic attack handler from swapping on an external spear stab. */
+    public static void suppressAttackSwap(boolean suppress) {
+        Mace mace = Modules.get().get(Mace.class);
+        if (mace != null) mace.suppressSwap = suppress;
+    }
+
     /** Called by the Spear module the moment a Lunge/piercing stab is sent. */
     public static void onSpearStab(Entity target) {
         Mace mace = Modules.get().get(Mace.class);
