@@ -375,7 +375,7 @@ public class Spear extends Module {
         ItemStack stack = mc.player.getMainHandStack();
         PiercingWeaponComponent piercing = stack.get(DataComponentTypes.PIERCING_WEAPON);
         if (piercing != null) {
-            if (!FriendManager.shouldAttack(target) || friendInPiercingLine(target)) return;
+            if (target == null || !FriendManager.shouldAttack(target) || friendInPiercingLine(target)) return;
             mc.interactionManager.attackWithPiercingWeapon(piercing);
         } else if (target != null) {
             if (!FriendManager.shouldAttack(target)) return;
