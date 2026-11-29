@@ -690,6 +690,7 @@ public class Mace extends Module {
     private double rotCurrentYaw, rotCurrentPitch, rotTargetYaw, rotTargetPitch;
     private int rotTick;
     private double rotPrevYawDiff, rotPrevPitchDiff;
+    private int rotStrikeToken;
     private boolean rotClientSide;
     private Runnable rotAttack;
 
@@ -722,6 +723,7 @@ public class Mace extends Module {
         fallSpamTarget = null;
         rotActive = false;
         rotAttack = null;
+        rotStrikeToken++;
         resetDoublePop();
     }
 
@@ -867,8 +869,12 @@ public class Mace extends Module {
         if (elytraMacing.get() && elytraState != ElytraState.Idle) return;
 
         Entity target = findTarget();
-        if (target == null || !target.isAlive()) return;
+        if (target == null || !target.isAlive()) {
+            cancelRotationStrike();
+            return;
+        }
         if (!webHittableForSlam(target)) {
+            cancelRotationStrike();
             slamTarget = null;
             return;
         }
@@ -1630,6 +1636,12 @@ public class Mace extends Module {
         return canSmash() || mc.player.fallDistance > slamThreshold.get();
     }
 
+    /** Invalidate a pending strike callback when its target/attempt is gone. */
+    private void cancelRotationStrike() {
+        rotStrikeToken++;
+        rotAttack = null;
+    }
+
     /** Polar KillAura rotation pipeline: randomized per-tick turn speed, no instant snap. */
     private void requestRotation(double yaw, double pitch, RotationMode mode, Runnable attack) {
         if (mc.player == null) return;
@@ -1637,7 +1649,12 @@ public class Mace extends Module {
             && Math.abs(pitch - rotTargetPitch) < 1.0) {
             // A pre-rotation may already be running. Never drop a real strike
             // callback just because the angles already match.
-            if (attack != null) rotAttack = attack;
+            if (attack != null) {
+                int token = ++rotStrikeToken;
+                rotAttack = () -> {
+                    if (token == rotStrikeToken) attack.run();
+                };
+            }
             return;
         }
         if (!polarRotations.get() || mode == RotationMode.None) {
@@ -1664,7 +1681,14 @@ public class Mace extends Module {
         rotPrevYawDiff = Math.abs(MathHelper.wrapDegrees(yaw - rotCurrentYaw));
         rotPrevPitchDiff = Math.abs(pitch - rotCurrentPitch);
         rotClientSide = mode == RotationMode.Client;
-        rotAttack = attack;
+        if (attack != null) {
+            int token = ++rotStrikeToken;
+            rotAttack = () -> {
+                if (token == rotStrikeToken) attack.run();
+            };
+        } else {
+            rotAttack = null;
+        }
         rotActive = true;
     }
 
