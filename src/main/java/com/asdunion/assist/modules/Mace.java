@@ -841,7 +841,7 @@ public class Mace extends Module {
 
         Runnable attack = () -> {
             if (!isActive() || mc.player == null || mc.interactionManager == null) return;
-            if (!target.isAlive() || !FriendManager.shouldAttack(target)) return;
+            if (!strikeCommitValid(target, 0.0, true)) return;
 
             performSwap(target);
             if (!holdingMace()) return;
@@ -1103,7 +1103,7 @@ public class Mace extends Module {
         float pitch = (float) (aim != null ? Rotations.getPitch(aim) : Rotations.getPitch(target, Target.Body));
         requestRotation(yaw, pitch, RotationMode.Client, () -> {
             if (!maceSpamActive || !holdingMace()) return;
-            if (!target.isAlive() || !FriendManager.shouldAttack(target)) return;
+            if (!strikeCommitValid(target, 0.5, false)) return;
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
         });
@@ -1149,8 +1149,7 @@ public class Mace extends Module {
         Entity spamTarget = fallSpamTarget;
         if (!FriendManager.shouldAttack(spamTarget)) return;
         requestRotation(yaw, pitch, RotationMode.Client, () -> {
-            if (fallSpamTarget != spamTarget || !spamTarget.isAlive()
-                || !FriendManager.shouldAttack(spamTarget)) return;
+            if (fallSpamTarget != spamTarget || !strikeCommitValid(spamTarget, 0.5, false)) return;
             performSwap(spamTarget);
             if (!holdingMace()) return;
             mc.interactionManager.attackEntity(mc.player, spamTarget);
@@ -1209,10 +1208,13 @@ public class Mace extends Module {
             generalOffsetZ = 0.5 - jitter * 0.25;
         }
         Box box = entity.getBoundingBox();
+        Vec3d velocity = entity.getVelocity();
+        double distance = mc.player != null ? entity.distanceTo(mc.player) : 0.0;
+        int leadTicks = Math.min(20, (int) Math.max(0.0, distance / 1.2));
         return new Vec3d(
-            box.minX + (box.maxX - box.minX) * generalOffsetX,
-            box.minY + (box.maxY - box.minY) * generalOffsetY,
-            box.minZ + (box.maxZ - box.minZ) * generalOffsetZ
+            box.minX + (box.maxX - box.minX) * generalOffsetX + velocity.x * leadTicks,
+            box.minY + (box.maxY - box.minY) * generalOffsetY + velocity.y * leadTicks,
+            box.minZ + (box.maxZ - box.minZ) * generalOffsetZ + velocity.z * leadTicks
         );
     }
 
@@ -1220,11 +1222,7 @@ public class Mace extends Module {
         if (!preFire.get() || target == null || mc.player == null || mc.interactionManager == null) return;
         if (preFireTimer-- > 0) return;
         if (maceSpamActive || doublePopPhase != DoublePopPhase.IDLE || rotAttack != null) return;
-        if (!target.isAlive() || !FriendManager.shouldAttack(target) || !webHittableForSlam(target)) return;
-
-        double distance = target.distanceTo(mc.player);
-        double window = targetRange.get() + Math.min(1.0, 0.25 * preFireTicks.get());
-        if (distance > window || distance > targetRange.get() + 1.0) return;
+        if (!strikeCommitValid(target, Math.min(1.0, 0.25 * preFireTicks.get()), false)) return;
 
         Vec3d point = maceAimPoint(target);
         double yaw = point != null ? Rotations.getYaw(point) : Rotations.getYaw(target);
@@ -1465,7 +1463,7 @@ public class Mace extends Module {
         if (strikeTarget.distanceTo(mc.player) > targetRange.get() + 1.0) return;
         requestRotation(yaw, pitch, RotationMode.Client, () -> {
             if (doublePopPhase == DoublePopPhase.IDLE || doublePopTarget != strikeTarget
-                || !strikeTarget.isAlive() || !FriendManager.shouldAttack(strikeTarget)) return;
+                || !strikeCommitValid(strikeTarget, 0.0, false)) return;
             mc.interactionManager.attackEntity(mc.player, strikeTarget);
             mc.player.swingHand(Hand.MAIN_HAND);
             info("Triple pop: " + label + " mace hit");
@@ -1607,10 +1605,16 @@ public class Mace extends Module {
                 }
                 // Stop gliding while there is still enough height to build a
                 // real smash. The strike itself happens later, in Diving.
-                boolean closeEnough = elytraTarget.distanceTo(mc.player) <= doublePopRange.get() + 6.0
-                    || elytraTicks >= 40;
+                double dx = elytraTarget.getX() - mc.player.getX();
+                double dz = elytraTarget.getZ() - mc.player.getZ();
+                double horizontal = Math.hypot(dx, dz);
+                double projectedHeight = (mc.player.getY() - elytraTarget.getY())
+                    + mc.player.getVelocity().y * 2.0;
+                boolean descending = mc.player.getVelocity().y < 0;
+                boolean releaseWindow = descending && projectedHeight <= 3.0 && horizontal <= 3.0;
+                boolean closeEnough = elytraTarget.distanceTo(mc.player) <= doublePopRange.get() + 6.0;
                 boolean height = mc.player.getY() - elytraTarget.getY() >= diveSpeed.get();
-                if (closeEnough && height) {
+                if (releaseWindow || (elytraTicks >= 180 && descending && closeEnough && height)) {
                     if (!dropElytraNow()) {
                         // Without a chestplate swap we cannot end server-side glide.
                         finishElytra();
@@ -1997,10 +2001,10 @@ public class Mace extends Module {
         armStrafe((float) yaw);
 
         Runnable attack = () -> {
-            if (!slamStrikeValid(target)) return;
+            if (!strikeCommitValid(target, 0.0, true)) return;
             armStrafe((float) yaw);
             performSwap(target);
-            if (!holdingMace() || !slamStrikeValid(target)) return;
+            if (!holdingMace() || !strikeCommitValid(target, 0.0, true)) return;
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
             queueFallSpam(target);
@@ -2138,6 +2142,18 @@ public class Mace extends Module {
     }
 
     // ── Smash detection & mace selection ──────────────────────────────────────
+
+    /** PrimeBot-style commitment gate: every attack path must satisfy the same physical conditions. */
+    private boolean strikeCommitValid(Entity target, double reachBonus, boolean requireFall) {
+        if (!isActive() || mc.player == null || mc.interactionManager == null || mc.world == null) return false;
+        if (target == null || !target.isAlive() || !FriendManager.shouldAttack(target)
+            || !webHittableForSlam(target)) return false;
+        if (mc.player.isOnGround() || mc.player.isGliding()
+            || mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING)) return false;
+        if (requireFall && mc.player.fallDistance < Math.max(1.5, slamThreshold.get())) return false;
+        double reach = Math.min(3.0, Math.min(3.0, targetRange.get() + 1.0) + reachBonus);
+        return target.distanceTo(mc.player) <= reach;
+    }
 
     /** Re-check everything that can change while a smoothed rotation is converging. */
     private boolean slamStrikeValid(Entity target) {
