@@ -2233,9 +2233,9 @@ public class Mace extends Module {
         float pitchRad = (float) Math.toRadians(pitch);
         float cosPitch = MathHelper.cos(pitchRad);
         Vec3d dir = new Vec3d(
-            -MathHelper.sin(pitchRad) * MathHelper.cos(yawRad),
-            -MathHelper.sin(yawRad),
-            cosPitch * MathHelper.cos(yawRad)
+            -MathHelper.sin(yawRad) * cosPitch,
+            -MathHelper.sin(pitchRad),
+            MathHelper.cos(yawRad) * cosPitch
         );
         Vec3d start = mc.player.getEyePos();
         Vec3d end = start.add(dir.multiply(targetRange.get() + 2.0));
