@@ -1651,9 +1651,13 @@ public class Mace extends Module {
             // callback just because the angles already match.
             if (attack != null) {
                 int token = ++rotStrikeToken;
-                rotAttack = () -> {
+                Runnable wrapped = () -> {
                     if (token == rotStrikeToken) attack.run();
                 };
+                rotActive = false;
+                rotAttack = null;
+                int hold = Math.max(1, keepRotation.get() ? resetTicks.get() : 1);
+                Rotations.rotate(rotTargetYaw, rotTargetPitch, hold, rotClientSide, wrapped);
             }
             return;
         }
