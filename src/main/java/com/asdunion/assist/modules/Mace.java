@@ -800,6 +800,9 @@ public class Mace extends Module {
     private int preFireTimer;
     private Entity slamTarget;
     private boolean slamStruck;
+    private boolean postSlamBoost;
+    private boolean observedUpward;
+    private int boostTicks;
     private double lastFallDistance;
 
     public Mace() {
@@ -823,6 +826,9 @@ public class Mace extends Module {
         fallSpamTarget = null;
         acquiredTarget = null;
         acquisitionLook = null;
+        postSlamBoost = false;
+        observedUpward = false;
+        boostTicks = 0;
         rotActive = false;
         rotAttack = null;
         rotStrikeToken++;
@@ -959,10 +965,31 @@ public class Mace extends Module {
         double fall = mc.player.fallDistance;
         double fallDrop = lastFallDistance - fall;
         lastFallDistance = fall;
-        // A wind charge blast (or any fall reset) re-arms the slam: the player
-        // can be launched back up and fall toward the same target again.
-        if (fallDrop > 1.0f) slamStruck = false;
-        if (mc.player.getVelocity().y > 0.5) slamStruck = false;
+        // Explicit post-slam cycle tracking. A landed mace resets fall distance
+        // and any boost (wind charge/elytra) launches the player upward. Only
+        // after that upward phase ends do we arm the next slam.
+        if (mc.player.isOnGround()) {
+            slamStruck = false;
+            postSlamBoost = false;
+            observedUpward = false;
+            boostTicks = 0;
+        }
+        if (slamStruck && (fallDrop > 1.0f || mc.player.getVelocity().y > 0.5)) {
+            postSlamBoost = true;
+            boostTicks = 0;
+        }
+        if (postSlamBoost) {
+            if (mc.player.getVelocity().y > 0.05) {
+                observedUpward = true;
+                boostTicks = 0;
+            } else if (observedUpward && ++boostTicks >= 2) {
+                postSlamBoost = false;
+                observedUpward = false;
+                boostTicks = 0;
+                slamStruck = false;
+                cancelRotationStrike();
+            }
+        }
 
         if ((!slamOnHeight.get() && !autoSlam.get()) || !isActive()) return;
         if (doublePopPhase != DoublePopPhase.IDLE) return;
