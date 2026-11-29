@@ -682,6 +682,7 @@ public class Mace extends Module {
     private int elytraRepeats;
     private ItemStack savedChest;
     private boolean chestEquipped;
+    private boolean elytraRestorePending;
     private boolean rescueThrown;
 
     private boolean rotActive;
@@ -713,7 +714,7 @@ public class Mace extends Module {
     public void onDeactivate() {
         restoreOwnSlot();
         resetFallTracking();
-        restoreElytra();
+        if (!restoreAndVerifyElytra()) elytraRestorePending = true;
         resetElytra();
         strafeTicks = 0;
         fallSpamRemaining = 0;
@@ -1347,8 +1348,10 @@ public class Mace extends Module {
     private void updateElytraMacing() {
         if (elytraCooldown > 0) elytraCooldown--;
 
+        if (elytraRestorePending && !restoreAndVerifyElytra()) return;
+
         if (!elytraMacing.get() || mc.world == null || mc.player == null) {
-            restoreElytra();
+            if (chestEquipped && !restoreAndVerifyElytra()) elytraRestorePending = true;
             resetElytra();
             return;
         }
@@ -1370,8 +1373,10 @@ public class Mace extends Module {
                     resetElytra();
                     return;
                 }
-                if (elytraRockets.get() && elytraTicks % Math.max(1, rocketDelay.get()) == 0) {
-                    fireElytraRocket();
+                if (elytraRockets.get() && elytraTicks % Math.max(1, rocketDelay.get()) == 0
+                    && !fireElytraRocket()) {
+                    finishElytra();
+                    return;
                 }
                 if (elytraTicks > 200) {
                     finishElytra();
@@ -1471,13 +1476,18 @@ public class Mace extends Module {
                 elytraTicks++;
                 boolean boosted = mc.player.getVelocity().y > 0.05;
                 if (elytraTicks < 3 && !boosted) return;
-                restoreElytra();
-                if (mc.player.getEquippedStack(EquipmentSlot.CHEST).isEmpty()) {
-                    finishElytra();
+                if (!restoreAndVerifyElytra()) {
+                    elytraRestorePending = true;
+                    elytraCooldown = 30;
+                    resetElytra();
                     return;
                 }
                 if (elytraTicks <= 4) return;
-                fireElytraRocket();
+                if (!fireElytraRocket()) {
+                    elytraCooldown = 30;
+                    resetElytra();
+                    return;
+                }
                 if (elytraTarget == null || !elytraTarget.isAlive()) {
                     Entity next = elytraTargetFromLook();
                     if (next == null) {
@@ -1510,13 +1520,14 @@ public class Mace extends Module {
         return findTarget();
     }
 
-    private void fireElytraRocket() {
+    private boolean fireElytraRocket() {
         var rocket = InvUtils.find(Items.FIREWORK_ROCKET);
-        if (!rocket.found()) return;
+        if (!rocket.found()) return false;
         int previous = mc.player.getInventory().getSelectedSlot();
-        if (!InvUtils.swap(rocket.slot(), false)) return;
+        if (!InvUtils.swap(rocket.slot(), false)) return false;
         mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
         InvUtils.swap(previous, false);
+        return true;
     }
 
     /** Client-side unequip is immediate; the click packet is sent without waiting for a server ack. */
@@ -1542,6 +1553,7 @@ public class Mace extends Module {
         mc.player.getInventory().setStack(slot, savedChest.copy());
         InvUtils.move().from(slot).toArmor(2);
         chestEquipped = true;
+        elytraRestorePending = true;
         return true;
     }
 
@@ -1770,7 +1782,12 @@ public class Mace extends Module {
 
     private void finishElytra() {
         if (chestEquipped) {
-            restoreElytra();
+            if (!restoreAndVerifyElytra()) {
+                elytraRestorePending = true;
+                elytraCooldown = 30;
+                resetElytra();
+                return;
+            }
             if (windChargeRescue.get() && !rescueThrown) throwWindChargeAtGround();
         }
         resetElytra();
@@ -1793,6 +1810,31 @@ public class Mace extends Module {
         mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
         InvUtils.swap(previous, false);
         chestEquipped = true;
+        return true;
+    }
+
+    /** Restore the saved elytra and only report success when it is actually equipped. */
+    private boolean restoreAndVerifyElytra() {
+        if (mc.player == null || mc.interactionManager == null) return false;
+        ItemStack chest = mc.player.getEquippedStack(EquipmentSlot.CHEST);
+        if (!chest.isEmpty() && chest.getItem() == Items.ELYTRA) {
+            chestEquipped = false;
+            savedChest = null;
+            savedChestSlot = -1;
+            elytraRestorePending = false;
+            return true;
+        }
+        if (!chestEquipped && savedChest == null) {
+            elytraRestorePending = false;
+            return true;
+        }
+        restoreElytra();
+        chest = mc.player.getEquippedStack(EquipmentSlot.CHEST);
+        if (chest.isEmpty() || chest.getItem() != Items.ELYTRA) return false;
+        chestEquipped = false;
+        savedChest = null;
+        savedChestSlot = -1;
+        elytraRestorePending = false;
         return true;
     }
 
