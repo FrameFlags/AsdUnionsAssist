@@ -60,8 +60,10 @@ import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.Set;
 
@@ -349,6 +351,13 @@ public class Mace extends Module {
     private final Setting<Boolean> autoSlam = sgGeneral.add(new BoolSetting.Builder()
         .name("auto-slam")
         .description("Automatically acquire targets and deliver mace slams whenever possible without clicking.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Boolean> hitDebug = sgGeneral.add(new BoolSetting.Builder()
+        .name("hit-debug")
+        .description("Log exactly why an automatic mace hit is not delivered.")
         .defaultValue(true)
         .build()
     );
@@ -795,6 +804,8 @@ public class Mace extends Module {
     private int maceSpamSelectedSlot = -1;
     private Entity acquiredTarget;
     private Vec3d acquisitionLook;
+    private final Map<String, Long> debugLastTick = new HashMap<>();
+    private String lastStrikeBlockReason = "";
     private Entity generalAimTarget;
     private double generalOffsetX, generalOffsetY, generalOffsetZ;
     private int preFireTimer;
@@ -829,6 +840,7 @@ public class Mace extends Module {
         postSlamBoost = false;
         observedUpward = false;
         boostTicks = 0;
+        debugLastTick.clear();
         rotActive = false;
         rotAttack = null;
         rotStrikeToken++;
@@ -991,11 +1003,24 @@ public class Mace extends Module {
             }
         }
 
-        if ((!slamOnHeight.get() && !autoSlam.get()) || !isActive()) return;
-        if (doublePopPhase != DoublePopPhase.IDLE) return;
+        if ((!slamOnHeight.get() && !autoSlam.get()) || !isActive()) {
+            debugHit("gate-disabled", "disabled: autoSlam=" + autoSlam.get() + " slamOnHeight=" + slamOnHeight.get());
+            return;
+        }
+        if (doublePopPhase != DoublePopPhase.IDLE) {
+            debugHit("gate-doublepop", "doublePopPhase=" + doublePopPhase);
+            return;
+        }
         if (mc.player.isOnGround()) slamStruck = false;
-        if (slamStruck || mc.player.isGliding() || mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING)) return;
-        if (elytraMacing.get() && elytraState != ElytraState.Idle) return;
+        if (slamStruck || mc.player.isGliding() || mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING)) {
+            debugHit("gate-air", "slamStruck=" + slamStruck + " gliding=" + mc.player.isGliding()
+                + " slowfall=" + mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING));
+            return;
+        }
+        if (elytraMacing.get() && elytraState != ElytraState.Idle) {
+            debugHit("gate-elytra", "elytraState=" + elytraState);
+            return;
+        }
 
         Entity target;
         if (autoSlam.get()) {
@@ -1003,17 +1028,22 @@ public class Mace extends Module {
             acquiredTarget = target;
             slamTarget = target;
             if (target == null || !target.isAlive()) {
+                debugHit("acquire", "no live target (acquisition range " + targeterRange.get() + ")");
                 cancelRotationStrike();
                 return;
             }
             if (!webHittableForSlam(target)) {
+                debugHit("web", "target " + target.getId() + " blocked by web check");
                 cancelRotationStrike();
                 slamTarget = null;
                 return;
             }
             // Acquire far away, but do not rotate or attack until the target is
             // in legit range or closing into it.
-            if (target.distanceTo(mc.player) > targeterActivationRange.get()) {
+            double distance = target.distanceTo(mc.player);
+            if (distance > targeterActivationRange.get()) {
+                debugHit("activation", "target " + target.getId() + " distance=" + round1(distance)
+                    + " > activation=" + targeterActivationRange.get());
                 cancelRotationStrike();
                 return;
             }
@@ -1035,6 +1065,7 @@ public class Mace extends Module {
 
         if (maceSpamFallback.get() && mc.player.fallDistance >= maceSpamHeight.get()
             && startMaceSpam(target)) {
+            debugHit("spam-fallback-" + target.getId(), "mace spam fallback engaged");
             return;
         }
 
@@ -1059,16 +1090,25 @@ public class Mace extends Module {
                 ? (inAttackRange || (descending && aboutToEnter))
                 : mc.player.fallDistance >= slamThreshold.get() * 0.5;
             if (startRotation) {
+                debugHit("pre-rotate-" + target.getId(), "preparing rotation for " + target.getId()
+                    + " fall=" + round1(fall) + " distance=" + round1(distance)
+                    + " closing=" + round1(closing) + " velocityY=" + round1(mc.player.getVelocity().y));
                 Vec3d point = maceAimPoint(target);
                 double yaw = point != null ? Rotations.getYaw(point) : Rotations.getYaw(target);
                 double pitch = point != null ? Rotations.getPitch(point) : Rotations.getPitch(target, Target.Body);
                 armStrafe((float) yaw);
                 requestRotation(yaw, pitch, rotationMode.get(), null);
+            } else {
+                debugHit("no-rotation-" + target.getId(), "waiting: fall=" + round1(fall)
+                    + " distance=" + round1(distance) + " closing=" + round1(closing)
+                    + " velocityY=" + round1(mc.player.getVelocity().y));
             }
             updatePreFire(target);
             return;
         }
 
+        debugHit("strike-start", "target " + target.getId() + " fall=" + round1(mc.player.fallDistance)
+            + " distance=" + round1(target.distanceTo(mc.player)) + " velocityY=" + round1(mc.player.getVelocity().y));
         slamStruck = true;
         strikeTarget(target);
     }
@@ -2138,15 +2178,31 @@ public class Mace extends Module {
         armStrafe((float) yaw);
 
         Runnable attack = () -> {
-            if (!strikeCommitValid(target, 0.0, true)) return;
+            debugHit("callback-" + target.getId(), "rotation callback fired for " + target.getId());
+            if (!strikeCommitValid(target, 0.0, true)) {
+                debugHit("commit-" + target.getId(), "BLOCKED " + lastStrikeBlockReason + " target=" + target.getId()
+                    + " fall=" + round1(mc.player.fallDistance) + " distance=" + round1(target.distanceTo(mc.player)));
+                return;
+            }
             armStrafe((float) yaw);
             performSwap(target);
-            if (!holdingMace() || !strikeCommitValid(target, 0.0, true)) return;
+            if (!holdingMace()) {
+                debugHit("holding", "no mace in hand after swap");
+                return;
+            }
+            if (!strikeCommitValid(target, 0.0, true)) {
+                debugHit("commit2-" + target.getId(), "BLOCKED after swap " + lastStrikeBlockReason);
+                return;
+            }
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
             queueFallSpam(target);
+            debugHit("attack-" + target.getId(), "client attack invoked for " + target.getId());
         };
 
+        debugHit("rotation-request-" + target.getId(), "REQUEST target=" + target.getId()
+            + " yaw=" + round1(yaw) + " pitch=" + round1(pitch) + " mode=" + rotationMode.get()
+            + " rotActive=" + rotActive + " fall=" + round1(mc.player.fallDistance));
         requestRotation(yaw, pitch, rotationMode.get(), attack);
     }
 
@@ -2272,6 +2328,19 @@ public class Mace extends Module {
         prevSlot = -1;
     }
 
+    private void debugHit(String key, String message) {
+        if (!hitDebug.get()) return;
+        long now = System.nanoTime();
+        Long last = debugLastTick.get(key);
+        if (last != null && (now - last) / 1_000_000L < 1000) return;
+        debugLastTick.put(key, now);
+        info("[Mace-Debug] " + message);
+    }
+
+    private static String round1(double value) {
+        return String.format("%.1f", value);
+    }
+
     private void resetFallTracking() {
         wasOnGround = true;
         peakFall = 0;
@@ -2282,14 +2351,28 @@ public class Mace extends Module {
 
     /** PrimeBot-style commitment gate: every attack path must satisfy the same physical conditions. */
     private boolean strikeCommitValid(Entity target, double reachBonus, boolean requireFall) {
-        if (!isActive() || mc.player == null || mc.interactionManager == null || mc.world == null) return false;
-        if (target == null || !target.isAlive() || !FriendManager.shouldAttack(target)
-            || !webHittableForSlam(target)) return false;
-        if (mc.player.isOnGround() || mc.player.isGliding()
-            || mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING)) return false;
-        if (requireFall && mc.player.fallDistance < Math.max(1.5, slamThreshold.get())) return false;
+        String reason = strikeCommitReason(target, reachBonus, requireFall);
+        lastStrikeBlockReason = reason == null ? "" : reason;
+        return reason == null;
+    }
+
+    private String strikeCommitReason(Entity target, double reachBonus, boolean requireFall) {
+        if (!isActive()) return "inactive";
+        if (mc.player == null || mc.interactionManager == null || mc.world == null) return "missing_player_or_world";
+        if (target == null || !target.isAlive()) return "target_dead";
+        if (!FriendManager.shouldAttack(target)) return "target_friend";
+        if (!webHittableForSlam(target)) return "target_web_blocked";
+        if (mc.player.isOnGround()) return "grounded";
+        if (mc.player.isGliding()) return "gliding";
+        if (mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING)) return "slowfall";
+        double requiredFall = Math.max(1.5, slamThreshold.get());
+        if (requireFall && mc.player.fallDistance < requiredFall) {
+            return "insufficient_fall(" + round1(mc.player.fallDistance) + "<" + round1(requiredFall) + ")";
+        }
         double reach = Math.min(3.0, Math.min(3.0, targetRange.get() + 1.0) + reachBonus);
-        return target.distanceTo(mc.player) <= reach;
+        double distance = target.distanceTo(mc.player);
+        if (distance > reach) return "out_of_reach(" + round1(distance) + ">" + round1(reach) + ")";
+        return null;
     }
 
     /** Re-check everything that can change while a smoothed rotation is converging. */
