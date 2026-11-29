@@ -189,8 +189,8 @@ public class Mace extends Module {
 
     private final Setting<Double> horizontalMin = sgRotations.add(new DoubleSetting.Builder()
         .name("horizontal-angle-change-min")
-        .description("Polar KillAura HorizontalAngleChange minimum degrees per tick.")
-        .defaultValue(34.275642)
+        .description("Minimum degrees per tick for gradual combat rotation.")
+        .defaultValue(12.0)
         .min(1)
         .max(180)
         .sliderRange(1, 180)
@@ -199,8 +199,8 @@ public class Mace extends Module {
 
     private final Setting<Double> horizontalMax = sgRotations.add(new DoubleSetting.Builder()
         .name("horizontal-angle-change-max")
-        .description("Polar KillAura HorizontalAngleChange maximum degrees per tick.")
-        .defaultValue(53.782055)
+        .description("Maximum degrees per tick for gradual combat rotation.")
+        .defaultValue(22.0)
         .min(1)
         .max(180)
         .sliderRange(1, 180)
@@ -209,8 +209,8 @@ public class Mace extends Module {
 
     private final Setting<Double> verticalMin = sgRotations.add(new DoubleSetting.Builder()
         .name("vertical-angle-change-min")
-        .description("Polar KillAura VerticalAngleChange minimum degrees per tick.")
-        .defaultValue(31.98077)
+        .description("Minimum vertical degrees per tick for gradual combat rotation.")
+        .defaultValue(10.0)
         .min(1)
         .max(180)
         .sliderRange(1, 180)
@@ -219,8 +219,8 @@ public class Mace extends Module {
 
     private final Setting<Double> verticalMax = sgRotations.add(new DoubleSetting.Builder()
         .name("vertical-angle-change-max")
-        .description("Polar KillAura VerticalAngleChange maximum degrees per tick.")
-        .defaultValue(61.814102)
+        .description("Maximum vertical degrees per tick for gradual combat rotation.")
+        .defaultValue(18.0)
         .min(1)
         .max(180)
         .sliderRange(1, 180)
@@ -230,7 +230,7 @@ public class Mace extends Module {
     private final Setting<Double> angleResetDifference = sgRotations.add(new DoubleSetting.Builder()
         .name("angle-reset-difference")
         .description("Polar KillAura AngleResetDifference: finish rotating when within this many degrees.")
-        .defaultValue(3.4615386)
+        .defaultValue(2.0)
         .min(0.1)
         .max(180)
         .sliderRange(0.1, 45)
@@ -240,7 +240,7 @@ public class Mace extends Module {
     private final Setting<Double> minRotationDifference = sgRotations.add(new DoubleSetting.Builder()
         .name("min-rotation-difference")
         .description("Polar KillAura MinRotationDifference: ignore micro-rotations below this angle.")
-        .defaultValue(2.0124223)
+        .defaultValue(1.0)
         .min(0)
         .max(20)
         .sliderRange(0, 20)
@@ -1061,15 +1061,17 @@ public class Mace extends Module {
         Vec3d aim = webAimPoint(target);
         float yaw = (float) (aim != null ? Rotations.getYaw(aim) : Rotations.getYaw(target));
         float pitch = (float) (aim != null ? Rotations.getPitch(aim) : Rotations.getPitch(target, Target.Body));
-        mc.player.setYaw(yaw);
-        mc.player.setPitch(pitch);
-
-        mc.interactionManager.attackEntity(mc.player, target);
-        mc.player.swingHand(Hand.MAIN_HAND);
+        requestRotation(yaw, pitch, RotationMode.Client, () -> {
+            if (!maceSpamActive || !holdingMace()) return;
+            if (!target.isAlive() || !FriendManager.shouldAttack(target)) return;
+            mc.interactionManager.attackEntity(mc.player, target);
+            mc.player.swingHand(Hand.MAIN_HAND);
+        });
         maceSpamTimer = Math.max(0, maceSpamDelay.get());
     }
 
     private void stopMaceSpam() {
+        cancelRotationStrike();
         maceSpamActive = false;
         maceSpamTarget = null;
         maceSpamTimer = 0;
@@ -1104,13 +1106,16 @@ public class Mace extends Module {
         Vec3d aim = webAimPoint(fallSpamTarget);
         float yaw = (float) (aim != null ? Rotations.getYaw(aim) : Rotations.getYaw(fallSpamTarget));
         float pitch = (float) (aim != null ? Rotations.getPitch(aim) : Rotations.getPitch(fallSpamTarget, Target.Body));
-        if (!FriendManager.shouldAttack(fallSpamTarget)) return;
-        mc.player.setYaw(yaw);
-        mc.player.setPitch(pitch);
-
-        performSwap(fallSpamTarget);
-        mc.interactionManager.attackEntity(mc.player, fallSpamTarget);
-        mc.player.swingHand(Hand.MAIN_HAND);
+        Entity spamTarget = fallSpamTarget;
+        if (!FriendManager.shouldAttack(spamTarget)) return;
+        requestRotation(yaw, pitch, RotationMode.Client, () -> {
+            if (fallSpamTarget != spamTarget || !spamTarget.isAlive()
+                || !FriendManager.shouldAttack(spamTarget)) return;
+            performSwap(spamTarget);
+            if (!holdingMace()) return;
+            mc.interactionManager.attackEntity(mc.player, spamTarget);
+            mc.player.swingHand(Hand.MAIN_HAND);
+        });
 
         fallSpamRemaining--;
         fallSpamTimer = Math.max(0, fallSpamDelay.get());
@@ -1370,14 +1375,16 @@ public class Mace extends Module {
         Vec3d webPoint = webAimPoint(doublePopTarget);
         float yaw = (float) (webPoint != null ? Rotations.getYaw(webPoint) : Rotations.getYaw(doublePopTarget));
         float pitch = (float) (webPoint != null ? Rotations.getPitch(webPoint) : Rotations.getPitch(doublePopTarget, Target.Body));
-        if (!FriendManager.shouldAttack(doublePopTarget)) return;
-        if (doublePopTarget.distanceTo(mc.player) > targetRange.get() + 1.0) return;
-        mc.player.setYaw(yaw);
-        mc.player.setPitch(pitch);
-
-        mc.interactionManager.attackEntity(mc.player, doublePopTarget);
-        mc.player.swingHand(Hand.MAIN_HAND);
-        info("Triple pop: " + label + " mace hit");
+        Entity strikeTarget = doublePopTarget;
+        if (!FriendManager.shouldAttack(strikeTarget)) return;
+        if (strikeTarget.distanceTo(mc.player) > targetRange.get() + 1.0) return;
+        requestRotation(yaw, pitch, RotationMode.Client, () -> {
+            if (doublePopPhase == DoublePopPhase.IDLE || doublePopTarget != strikeTarget
+                || !strikeTarget.isAlive() || !FriendManager.shouldAttack(strikeTarget)) return;
+            mc.interactionManager.attackEntity(mc.player, strikeTarget);
+            mc.player.swingHand(Hand.MAIN_HAND);
+            info("Triple pop: " + label + " mace hit");
+        });
     }
 
     private void abortDoublePop() {
@@ -1387,6 +1394,7 @@ public class Mace extends Module {
     }
 
     private void resetDoublePop() {
+        cancelRotationStrike();
         doublePopPhase = DoublePopPhase.IDLE;
         doublePopTarget = null;
         doublePopTicks = 0;
