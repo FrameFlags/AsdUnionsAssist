@@ -52,6 +52,7 @@ import net.minecraft.item.MaceItem;
 import net.minecraft.network.packet.c2s.play.ClientCommandC2SPacket;
 import net.minecraft.registry.Registries;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.ActionResult;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.EntityHitResult;
 import net.minecraft.util.math.Box;
@@ -1525,9 +1526,9 @@ public class Mace extends Module {
         if (!rocket.found()) return false;
         int previous = mc.player.getInventory().getSelectedSlot();
         if (!InvUtils.swap(rocket.slot(), false)) return false;
-        mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
+        var result = mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
         InvUtils.swap(previous, false);
-        return true;
+        return result == ActionResult.SUCCESS || result == ActionResult.CONSUME;
     }
 
     /** Client-side unequip is immediate; the click packet is sent without waiting for a server ack. */
