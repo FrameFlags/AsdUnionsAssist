@@ -887,7 +887,7 @@ public class Mace extends Module {
         event.cancel();
 
         Vec3d webPoint = maceAimPoint(target);
-        double yaw = webPoint != null ? Rotations.getYaw(webPoint) : Rotations.getYaw(target);
+        double yaw = MathHelper.wrapDegrees(webPoint != null ? Rotations.getYaw(webPoint) : Rotations.getYaw(target));
         double pitch = webPoint != null ? Rotations.getPitch(webPoint) : Rotations.getPitch(target, Target.Body);
         armStrafe((float) yaw);
 
@@ -1094,7 +1094,7 @@ public class Mace extends Module {
                     + " fall=" + round1(fall) + " distance=" + round1(distance)
                     + " closing=" + round1(closing) + " velocityY=" + round1(mc.player.getVelocity().y));
                 Vec3d point = maceAimPoint(target);
-                double yaw = point != null ? Rotations.getYaw(point) : Rotations.getYaw(target);
+                double yaw = MathHelper.wrapDegrees(point != null ? Rotations.getYaw(point) : Rotations.getYaw(target));
                 double pitch = point != null ? Rotations.getPitch(point) : Rotations.getPitch(target, Target.Body);
                 armStrafe((float) yaw);
                 requestRotation(yaw, pitch, rotationMode.get(), null);
@@ -1328,7 +1328,8 @@ public class Mace extends Module {
     /** Slam-specific gate: a partial-web slam still needs real fall distance. */
     private boolean webHittableForSlam(Entity entity) {
         if (!webHittable(entity)) return false;
-        if (requireFallForWebHit.get() && !canSmash()) {
+        if (requireFallForWebHit.get() && mc.world != null
+            && WebHitbox.isWebbed(mc.world, entity) && !canSmash()) {
             logWebSkip(entity, "not fallen far enough to reach exposed hitbox");
             return false;
         }
@@ -2153,7 +2154,7 @@ public class Mace extends Module {
     /** Same rotation + callback + swap + attack sequence as a normal click. */
     private void strikeWithMode(Entity target, RotationMode mode, boolean slam) {
         Vec3d webPoint = maceAimPoint(target);
-        double yaw = webPoint != null ? Rotations.getYaw(webPoint) : Rotations.getYaw(target);
+        double yaw = MathHelper.wrapDegrees(webPoint != null ? Rotations.getYaw(webPoint) : Rotations.getYaw(target));
         double pitch = webPoint != null ? Rotations.getPitch(webPoint) : Rotations.getPitch(target, Target.Body);
         armStrafe((float) yaw);
 
@@ -2369,7 +2370,7 @@ public class Mace extends Module {
         if (requireFall && mc.player.fallDistance < requiredFall) {
             return "insufficient_fall(" + round1(mc.player.fallDistance) + "<" + round1(requiredFall) + ")";
         }
-        double reach = Math.min(3.0, Math.min(3.0, targetRange.get() + 1.0) + reachBonus);
+        double reach = Math.min(4.5, targetRange.get() + 1.0 + reachBonus);
         double distance = target.distanceTo(mc.player);
         if (distance > reach) return "out_of_reach(" + round1(distance) + ">" + round1(reach) + ")";
         return null;
