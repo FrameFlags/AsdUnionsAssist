@@ -78,6 +78,12 @@ public class Mace extends Module {
         None
     }
 
+    public enum AimMode {
+        General,
+        Center,
+        Exposed
+    }
+
     public enum HoldItem {
         Any,
         Sword,
@@ -308,6 +314,21 @@ public class Mace extends Module {
         .build()
     );
 
+    private final Setting<Boolean> preFire = sgFalling.add(new BoolSetting.Builder()
+        .name("mace-pre-fire")
+        .description("Start attack attempts shortly before the target is actually in mace range.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Integer> preFireTicks = sgFalling.add(new IntSetting.Builder()
+        .name("mace-pre-fire-ticks")
+        .description("How many ticks early to begin pre-fire attack attempts.")
+        .defaultValue(2)
+        .min(0).max(4).sliderRange(0, 4)
+        .build()
+    );
+
     private final Setting<HoldItem> holdItem = sgGeneral.add(new EnumSetting.Builder<HoldItem>()
         .name("requires-holding")
         .description("Only swap/auto-aim while holding this item type. Sword by default; Any always runs.")
@@ -534,6 +555,21 @@ public class Mace extends Module {
         .build()
     );
 
+    private final Setting<AimMode> aimMode = sgTargeting.add(new EnumSetting.Builder<AimMode>()
+        .name("mace-aim-mode")
+        .description("General aims near the target hitbox instead of always centering; Exposed keeps the cobweb-aware point.")
+        .defaultValue(AimMode.General)
+        .build()
+    );
+
+    private final Setting<Double> aimRandomness = sgTargeting.add(new DoubleSetting.Builder()
+        .name("mace-aim-randomness")
+        .description("How far the general aim point can drift from the hitbox center (0 = center).")
+        .defaultValue(0.35)
+        .min(0).max(1).sliderRange(0, 1)
+        .build()
+    );
+
     private final Setting<Boolean> strafe = sgTargeting.add(new BoolSetting.Builder()
         .name("strafe")
         .description("Polar config: KillAura Strafe true. Rebuild movement from the rotation yaw so moving hits do not flag.")
@@ -727,6 +763,9 @@ public class Mace extends Module {
     private int maceSpamTimer;
     private int maceSpamOriginalSlot = -1;
     private int maceSpamSelectedSlot = -1;
+    private Entity generalAimTarget;
+    private double generalOffsetX, generalOffsetY, generalOffsetZ;
+    private int preFireTimer;
     private Entity slamTarget;
     private boolean slamStruck;
     private double lastFallDistance;
@@ -795,7 +834,7 @@ public class Mace extends Module {
 
         event.cancel();
 
-        Vec3d webPoint = webAimPoint(target);
+        Vec3d webPoint = maceAimPoint(target);
         double yaw = webPoint != null ? Rotations.getYaw(webPoint) : Rotations.getYaw(target);
         double pitch = webPoint != null ? Rotations.getPitch(webPoint) : Rotations.getPitch(target, Target.Body);
         armStrafe((float) yaw);
@@ -920,12 +959,13 @@ public class Mace extends Module {
             // FDP-style preparation: start the legitimate turn as soon as the
             // fall is deep enough to reach slam height, but do not strike yet.
             if (mc.player.fallDistance >= slamThreshold.get() * 0.5) {
-                Vec3d point = webAimPoint(target);
+                Vec3d point = maceAimPoint(target);
                 double yaw = point != null ? Rotations.getYaw(point) : Rotations.getYaw(target);
                 double pitch = point != null ? Rotations.getPitch(point) : Rotations.getPitch(target, Target.Body);
                 armStrafe((float) yaw);
                 requestRotation(yaw, pitch, rotationMode.get(), null);
             }
+            updatePreFire(target);
             return;
         }
 
@@ -1058,7 +1098,7 @@ public class Mace extends Module {
         }
         if (maceSpamTimer-- > 0) return;
 
-        Vec3d aim = webAimPoint(target);
+        Vec3d aim = maceAimPoint(target);
         float yaw = (float) (aim != null ? Rotations.getYaw(aim) : Rotations.getYaw(target));
         float pitch = (float) (aim != null ? Rotations.getPitch(aim) : Rotations.getPitch(target, Target.Body));
         requestRotation(yaw, pitch, RotationMode.Client, () -> {
@@ -1103,7 +1143,7 @@ public class Mace extends Module {
             return;
         }
 
-        Vec3d aim = webAimPoint(fallSpamTarget);
+        Vec3d aim = maceAimPoint(fallSpamTarget);
         float yaw = (float) (aim != null ? Rotations.getYaw(aim) : Rotations.getYaw(fallSpamTarget));
         float pitch = (float) (aim != null ? Rotations.getPitch(aim) : Rotations.getPitch(fallSpamTarget, Target.Body));
         Entity spamTarget = fallSpamTarget;
@@ -1154,6 +1194,51 @@ public class Mace extends Module {
             return false;
         }
         return true;
+    }
+
+    /** Stable general-direction aim point for one target; avoids perfect center every time. */
+    private Vec3d maceAimPoint(Entity entity) {
+        if (entity == null) return null;
+        if (aimMode.get() == AimMode.Exposed) return webAimPoint(entity);
+        if (aimMode.get() == AimMode.Center) return null;
+        if (generalAimTarget != entity) {
+            generalAimTarget = entity;
+            double jitter = ThreadLocalRandom.current().nextDouble(-1.0, 1.0) * aimRandomness.get();
+            generalOffsetX = 0.5 + jitter * 0.25;
+            generalOffsetY = 0.55 + Math.abs(jitter) * 0.2;
+            generalOffsetZ = 0.5 - jitter * 0.25;
+        }
+        Box box = entity.getBoundingBox();
+        return new Vec3d(
+            box.minX + (box.maxX - box.minX) * generalOffsetX,
+            box.minY + (box.maxY - box.minY) * generalOffsetY,
+            box.minZ + (box.maxZ - box.minZ) * generalOffsetZ
+        );
+    }
+
+    private void updatePreFire(Entity target) {
+        if (!preFire.get() || target == null || mc.player == null || mc.interactionManager == null) return;
+        if (preFireTimer-- > 0) return;
+        if (maceSpamActive || doublePopPhase != DoublePopPhase.IDLE || rotAttack != null) return;
+        if (!target.isAlive() || !FriendManager.shouldAttack(target) || !webHittableForSlam(target)) return;
+
+        double distance = target.distanceTo(mc.player);
+        double window = targetRange.get() + Math.min(1.0, 0.25 * preFireTicks.get());
+        if (distance > window || distance > targetRange.get() + 1.0) return;
+
+        Vec3d point = maceAimPoint(target);
+        double yaw = point != null ? Rotations.getYaw(point) : Rotations.getYaw(target);
+        double pitch = point != null ? Rotations.getPitch(point) : Rotations.getPitch(target, Target.Body);
+        double currentYaw = applyServerSide.get() ? Rotations.serverYaw : mc.player.getYaw();
+        double currentPitch = applyServerSide.get() ? Rotations.serverPitch : mc.player.getPitch();
+        if (Math.abs(MathHelper.wrapDegrees(currentYaw - yaw)) > 15.0
+            || Math.abs(currentPitch - pitch) > 15.0) return;
+
+        performSwap(target);
+        if (!holdingMace()) return;
+        mc.interactionManager.attackEntity(mc.player, target);
+        mc.player.swingHand(Hand.MAIN_HAND);
+        preFireTimer = Math.max(1, preFireTicks.get());
     }
 
     private Vec3d webAimPoint(Entity entity) {
@@ -1372,7 +1457,7 @@ public class Mace extends Module {
             return;
         }
 
-        Vec3d webPoint = webAimPoint(doublePopTarget);
+        Vec3d webPoint = maceAimPoint(doublePopTarget);
         float yaw = (float) (webPoint != null ? Rotations.getYaw(webPoint) : Rotations.getYaw(doublePopTarget));
         float pitch = (float) (webPoint != null ? Rotations.getPitch(webPoint) : Rotations.getPitch(doublePopTarget, Target.Body));
         Entity strikeTarget = doublePopTarget;
@@ -1698,7 +1783,7 @@ public class Mace extends Module {
     /** Same-tick look + attribute swap + mace hit, aimed at the diving target. */
     private void elytraAimSmooth(Entity target) {
         if (target == null || mc.player == null) return;
-        Vec3d aim = webAimPoint(target);
+        Vec3d aim = maceAimPoint(target);
         float yaw = (float) (aim != null ? Rotations.getYaw(aim) : Rotations.getYaw(target));
         float pitch = (float) (aim != null ? Rotations.getPitch(aim) : Rotations.getPitch(target, Target.Body));
         Rotations.rotate(yaw, pitch, Math.max(1, elytraRotationTicks.get()), () -> {});
@@ -1706,7 +1791,7 @@ public class Mace extends Module {
 
     private void elytraAimAt(Entity target) {
         if (target == null || mc.player == null) return;
-        Vec3d aim = webAimPoint(target);
+        Vec3d aim = maceAimPoint(target);
         float yaw = (float) (aim != null ? Rotations.getYaw(aim) : Rotations.getYaw(target));
         float pitch = (float) (aim != null ? Rotations.getPitch(aim) : Rotations.getPitch(target, Target.Body));
         mc.player.setYaw(yaw);
@@ -1886,7 +1971,7 @@ public class Mace extends Module {
 
     /** Same rotation + callback + swap + attack sequence as a normal click. */
     private void strikeWithMode(Entity target, RotationMode mode, boolean slam) {
-        Vec3d webPoint = webAimPoint(target);
+        Vec3d webPoint = maceAimPoint(target);
         double yaw = webPoint != null ? Rotations.getYaw(webPoint) : Rotations.getYaw(target);
         double pitch = webPoint != null ? Rotations.getPitch(webPoint) : Rotations.getPitch(target, Target.Body);
         armStrafe((float) yaw);
@@ -1906,7 +1991,7 @@ public class Mace extends Module {
 
     private void strikeTarget(Entity target) {
         if (!readyToSlam()) return;
-        Vec3d webPoint = webAimPoint(target);
+        Vec3d webPoint = maceAimPoint(target);
         double yaw = webPoint != null ? Rotations.getYaw(webPoint) : Rotations.getYaw(target);
         double pitch = webPoint != null ? Rotations.getPitch(webPoint) : Rotations.getPitch(target, Target.Body);
         armStrafe((float) yaw);
