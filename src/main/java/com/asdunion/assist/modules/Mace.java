@@ -1,6 +1,7 @@
 package com.asdunion.assist.modules;
 
 import com.asdunion.assist.AsdUnionsAssist;
+import com.asdunion.assist.utils.FriendManager;
 import com.asdunion.assist.utils.WebHitbox;
 import com.asdunion.spearaddon.Spear;
 import meteordevelopment.meteorclient.MeteorClient;
@@ -739,6 +740,7 @@ public class Mace extends Module {
             if (!webHittable(target)) return;
 
             armStrafe((float) yaw);
+            if (!FriendManager.shouldAttack(target)) return;
             performSwap(target);
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
@@ -823,6 +825,7 @@ public class Mace extends Module {
     private void onRender3D(Render3DEvent event) {
         if (!isActive() || !highlightSlamTarget.get()) return;
         if (slamTarget == null || !slamTarget.isAlive() || mc.world == null) return;
+        if (!FriendManager.shouldAttack(slamTarget)) return;
 
         Box box = slamTarget.getBoundingBox();
         Color side = new Color(255, 0, 0, 30);
@@ -911,6 +914,7 @@ public class Mace extends Module {
         mc.player.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(
             yaw, pitch, mc.player.isOnGround(), mc.player.horizontalCollision));
 
+        if (!FriendManager.shouldAttack(fallSpamTarget)) return;
         performSwap(fallSpamTarget);
         mc.interactionManager.attackEntity(mc.player, fallSpamTarget);
         mc.player.swingHand(Hand.MAIN_HAND);
@@ -926,6 +930,7 @@ public class Mace extends Module {
         return entity != null && entity != mc.player && entity != mc.getCameraEntity()
             && entity.isAlive() && !entity.isSpectator()
             && entities.get().contains(entity.getType())
+            && FriendManager.shouldAttack(entity)
             && webHittable(entity);
     }
 
@@ -991,7 +996,8 @@ public class Mace extends Module {
         double bestScore = Double.POSITIVE_INFINITY;
 
         for (Entity entity : mc.world.getOtherEntities(mc.player, searchBox,
-            e -> !e.isSpectator() && e.canHit() && entities.get().contains(e.getType()))) {
+            e -> !e.isSpectator() && e.canHit() && entities.get().contains(e.getType())
+                && FriendManager.shouldAttack(e))) {
             if (!(entity instanceof LivingEntity living) || living.isDead()) continue;
             if (!webHittable(entity)) continue;
             if (!throughWalls.get() && !PlayerUtils.canSeeEntity(entity)) continue;
@@ -1076,6 +1082,7 @@ public class Mace extends Module {
     }
 
     private void handleSpearAttack(Entity target) {
+        if (!FriendManager.shouldAttack(target)) return;
         if (!(target instanceof LivingEntity living)) return;
         if (doublePopPhase == DoublePopPhase.IDLE) {
             // The spear can attack a different entity than the one Mace picked.
@@ -1180,6 +1187,7 @@ public class Mace extends Module {
         mc.player.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(
             yaw, pitch, mc.player.isOnGround(), mc.player.horizontalCollision));
 
+        if (!FriendManager.shouldAttack(doublePopTarget)) return;
         mc.interactionManager.attackEntity(mc.player, doublePopTarget);
         mc.player.swingHand(Hand.MAIN_HAND);
 
@@ -1471,6 +1479,7 @@ public class Mace extends Module {
 
     private void elytraAttackOnce(Entity target) {
         if (target == null || !target.isAlive() || mc.interactionManager == null) return;
+        if (!FriendManager.shouldAttack(target)) return;
         suppressSwap = true;
         mc.interactionManager.attackEntity(mc.player, target);
         mc.player.swingHand(Hand.MAIN_HAND);
@@ -1602,6 +1611,7 @@ public class Mace extends Module {
         Runnable attack = () -> {
             if (!isActive() || mc.player == null || mc.interactionManager == null) return;
             if (!target.isAlive() || !(slam ? webHittableForSlam(target) : webHittable(target))) return;
+            if (!FriendManager.shouldAttack(target)) return;
             performSwap(target, slam);
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
@@ -1622,6 +1632,7 @@ public class Mace extends Module {
             if (!isActive() || mc.player == null || mc.interactionManager == null) return;
             if (!target.isAlive() || !webHittableForSlam(target)) return;
             armStrafe((float) yaw);
+            if (!FriendManager.shouldAttack(target)) return;
             performSwap(target);
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);

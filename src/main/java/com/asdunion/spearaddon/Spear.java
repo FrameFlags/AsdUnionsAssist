@@ -1,6 +1,7 @@
 package com.asdunion.spearaddon;
 
 import com.asdunion.assist.AsdUnionsAssist;
+import com.asdunion.assist.utils.FriendManager;
 import meteordevelopment.meteorclient.MeteorClient;
 import meteordevelopment.meteorclient.events.entity.player.AttackEntityEvent;
 import meteordevelopment.meteorclient.events.entity.player.InteractItemEvent;
@@ -28,6 +29,7 @@ import net.minecraft.component.type.PiercingWeaponComponent;
 import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
@@ -373,11 +375,31 @@ public class Spear extends Module {
         ItemStack stack = mc.player.getMainHandStack();
         PiercingWeaponComponent piercing = stack.get(DataComponentTypes.PIERCING_WEAPON);
         if (piercing != null) {
+            if (!FriendManager.shouldAttack(target) || friendInPiercingLine(target)) return;
             mc.interactionManager.attackWithPiercingWeapon(piercing);
         } else if (target != null) {
+            if (!FriendManager.shouldAttack(target)) return;
             mc.interactionManager.attackEntity(mc.player, target);
         }
         mc.player.swingHand(Hand.MAIN_HAND);
+    }
+
+    /** Piercing hits pass through the primary target, so block the whole line if a friend is in it. */
+    private boolean friendInPiercingLine(Entity target) {
+        if (target == null || mc.player == null || mc.world == null) return false;
+        Vec3d start = mc.player.getCameraPosVec(1.0f);
+        Vec3d dir = target.getBoundingBox().getCenter().subtract(start);
+        if (dir.lengthSquared() < 1.0E-6) return false;
+        Vec3d end = start.add(dir.normalize().multiply(targetRange.get() + 2.0));
+        Box tube = new Box(Math.min(start.x, end.x) - 0.6, Math.min(start.y, end.y) - 0.6,
+            Math.min(start.z, end.z) - 0.6, Math.max(start.x, end.x) + 0.6,
+            Math.max(start.y, end.y) + 0.6, Math.max(start.z, end.z) + 0.6);
+        for (PlayerEntity player : mc.world.getPlayers()) {
+            if (player != mc.player && FriendManager.isFriend(player) && player.getBoundingBox().intersects(tube)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Empty hand is the cleanest pre-swap; failing that a consumable with no cooldown. */
@@ -434,7 +456,7 @@ public class Spear extends Module {
 
     private boolean isValid(Entity entity) {
         return entity != null && entity != mc.player && entity != mc.getCameraEntity()
-            && entity.isAlive() && !entity.isSpectator();
+            && entity.isAlive() && !entity.isSpectator() && FriendManager.shouldAttack(entity);
     }
 
     private void performSwap() {
@@ -483,7 +505,7 @@ public class Spear extends Module {
         Entity best = null;
         double bestDist = Double.POSITIVE_INFINITY;
         for (Entity entity : mc.world.getOtherEntities(mc.player, area,
-            e -> !e.isSpectator() && e.canHit() && isValid(e))) {
+            e -> !e.isSpectator() && e.canHit() && isValid(e) && FriendManager.shouldAttack(e))) {
             if (!(entity instanceof LivingEntity living) || living.isDead()) continue;
             double d = entity.distanceTo(mc.player);
             if (d > targetRange.get() || d >= bestDist) continue;
@@ -505,7 +527,7 @@ public class Spear extends Module {
         double bestDist = Double.POSITIVE_INFINITY;
 
         for (Entity entity : mc.world.getOtherEntities(mc.player, searchBox,
-            e -> !e.isSpectator() && e.canHit())) {
+            e -> !e.isSpectator() && e.canHit() && FriendManager.shouldAttack(e))) {
             if (!(entity instanceof LivingEntity living) || living.isDead()) continue;
             if (!PlayerUtils.canSeeEntity(entity)) continue;
 

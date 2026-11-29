@@ -1,5 +1,6 @@
 package com.asdunion.assist;
 
+import com.asdunion.assist.modules.AddFriend;
 import com.asdunion.assist.modules.AutoLegitTotem;
 import com.asdunion.assist.modules.AutoTotem;
 import com.asdunion.assist.modules.FastXp;
@@ -13,6 +14,8 @@ import com.asdunion.assist.modules.AntiServerCheck;
 import com.asdunion.assist.modules.PerfectWindchargeBoost;
 import com.asdunion.assist.modules.Sprint;
 import com.asdunion.assist.commands.LocateCommand;
+import com.asdunion.assist.utils.FriendManager;
+import meteordevelopment.meteorclient.MeteorClient;
 import meteordevelopment.meteorclient.addons.MeteorAddon;
 import meteordevelopment.meteorclient.commands.Commands;
 import meteordevelopment.meteorclient.systems.modules.Category;
@@ -36,6 +39,8 @@ public class AsdUnionsAssist extends MeteorAddon {
         Modules.get().add(new FastXp());
         Modules.get().add(new LocatorPlayerCoordinateCalculator());
         Modules.get().add(new PerfectWindchargeBoost());
+        Modules.get().add(new AddFriend());
+        MeteorClient.EVENT_BUS.subscribe(FriendManager.INSTANCE);
         Commands.add(new LocateCommand());
         if (System.getenv("ASD_TOTEM_TEST") != null) {
             Modules.get().get(AutoTotem.class).toggle();
