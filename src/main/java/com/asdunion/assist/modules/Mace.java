@@ -266,7 +266,7 @@ public class Mace extends Module {
     private final Setting<Boolean> fallSpam = sgFalling.add(new BoolSetting.Builder()
         .name("fall-spam")
         .description("Spam extra mace clicks while falling fast so a laggy server still registers the attribute-swap hit.")
-        .defaultValue(true)
+        .defaultValue(false)
         .build()
     );
 
@@ -297,7 +297,7 @@ public class Mace extends Module {
     private final Setting<Boolean> maceSpamFallback = sgFalling.add(new BoolSetting.Builder()
         .name("mace-spam-fallback")
         .description("At a deep enough fall, hold a mace and spam clicks instead of waiting for the perfect attribute swap.")
-        .defaultValue(true)
+        .defaultValue(false)
         .build()
     );
 
@@ -320,7 +320,7 @@ public class Mace extends Module {
     private final Setting<Boolean> preFire = sgFalling.add(new BoolSetting.Builder()
         .name("mace-pre-fire")
         .description("Start attack attempts shortly before the target is actually in mace range.")
-        .defaultValue(true)
+        .defaultValue(false)
         .build()
     );
 
@@ -342,7 +342,7 @@ public class Mace extends Module {
     private final Setting<Double> slamThreshold = sgGeneral.add(new DoubleSetting.Builder()
         .name("slam-threshold")
         .description("Minimum fall distance before a mace smash is possible (vanilla: 1.5 blocks).")
-        .defaultValue(1.5)
+        .defaultValue(8.0)
         .min(0)
         .max(50)
         .sliderRange(0, 10)
@@ -352,7 +352,7 @@ public class Mace extends Module {
     private final Setting<Boolean> autoSlam = sgAutoSlam.add(new BoolSetting.Builder()
         .name("auto-slam")
         .description("Automatically acquire targets and deliver mace slams whenever possible without clicking.")
-        .defaultValue(true)
+        .defaultValue(false)
         .build()
     );
 
@@ -405,7 +405,7 @@ public class Mace extends Module {
     private final Setting<Boolean> postLandingSlam = sgGeneral.add(new BoolSetting.Builder()
         .name("post-landing-slam")
         .description("Keep the slam swap active briefly after landing. Helps on high-ping servers where the server still sees you airborne when it processes the hit.")
-        .defaultValue(true)
+        .defaultValue(false)
         .build()
     );
 
@@ -506,7 +506,7 @@ public class Mace extends Module {
     private final Setting<Boolean> slamOnHeight = sgAutoSlam.add(new BoolSetting.Builder()
         .name("slam-on-height")
         .description("Do not aim on click. Lock the KillAura look target and slam it when fall height is reached; clicks only swap.")
-        .defaultValue(true)
+        .defaultValue(false)
         .build()
     );
 
