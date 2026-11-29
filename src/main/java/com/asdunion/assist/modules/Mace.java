@@ -520,14 +520,14 @@ public class Mace extends Module {
     private final Setting<Boolean> autoBreach = sgBreach.add(new BoolSetting.Builder()
         .name("auto-breach")
         .description("Automatically swap to the Breach mace and hit when a target is in Breach reach. Independent of Auto Slam.")
-        .defaultValue(true)
+        .defaultValue(false)
         .build()
     );
 
     private final Setting<Boolean> breachAimAssist = sgBreach.add(new BoolSetting.Builder()
         .name("aim-assist")
         .description("Ground hits: rotate onto the KillAura target in vanilla range if the swing would miss, then hit with the Breach mace.")
-        .defaultValue(true)
+        .defaultValue(false)
         .build()
     );
 
@@ -2059,6 +2059,7 @@ public class Mace extends Module {
     private boolean readyToSlam() {
         if (mc.player == null || mc.player.isOnGround() || mc.player.isGliding()
             || mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING)) return false;
+        if (mc.player.getVelocity().y >= 0) return false;
         return canSmash() || mc.player.fallDistance > slamThreshold.get();
     }
 
@@ -2451,7 +2452,8 @@ public class Mace extends Module {
     }
 
     private boolean canSmash() {
-        if (mc.player.isGliding() || mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING)) return false;
+        if (mc.player == null || mc.player.isGliding() || mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING)) return false;
+        if (mc.player.getVelocity().y >= 0) return false;
         if (landingGrace > 0) return true;
         if (mc.player.isOnGround()) {
             return postLandingSlam.get() && peakFall > slamThreshold.get().floatValue();
