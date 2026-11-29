@@ -295,7 +295,7 @@ public class Mace extends Module {
     private final Setting<Double> maceSpamHeight = sgFalling.add(new DoubleSetting.Builder()
         .name("mace-spam-height")
         .description("Fall distance in blocks before the mace spam fallback takes over.")
-        .defaultValue(5.0)
+        .defaultValue(20.0)
         .min(0).max(50).sliderRange(0, 20)
         .build()
     );
