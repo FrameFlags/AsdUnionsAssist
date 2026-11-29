@@ -952,7 +952,8 @@ public class Mace extends Module {
      */
     @EventHandler(priority = EventPriority.HIGH)
     private void onPlayerMove(PlayerMoveEvent event) {
-        if (!strafe.get() || strafeTicks <= 0 || mc.player == null || event.movement == null) return;
+        if (!strafe.get() || rotationMode.get() != RotationMode.Client
+            || strafeTicks <= 0 || mc.player == null || event.movement == null) return;
 
         float diff = (float) Math.toRadians(MathHelper.wrapDegrees(mc.player.getYaw() - strafeYaw));
 
@@ -1062,8 +1063,6 @@ public class Mace extends Module {
         float pitch = (float) (aim != null ? Rotations.getPitch(aim) : Rotations.getPitch(target, Target.Body));
         mc.player.setYaw(yaw);
         mc.player.setPitch(pitch);
-        mc.player.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(
-            yaw, pitch, mc.player.isOnGround(), mc.player.horizontalCollision));
 
         mc.interactionManager.attackEntity(mc.player, target);
         mc.player.swingHand(Hand.MAIN_HAND);
@@ -1105,20 +1104,13 @@ public class Mace extends Module {
         Vec3d aim = webAimPoint(fallSpamTarget);
         float yaw = (float) (aim != null ? Rotations.getYaw(aim) : Rotations.getYaw(fallSpamTarget));
         float pitch = (float) (aim != null ? Rotations.getPitch(aim) : Rotations.getPitch(fallSpamTarget, Target.Body));
-        float oldYaw = mc.player.getYaw();
-        float oldPitch = mc.player.getPitch();
+        if (!FriendManager.shouldAttack(fallSpamTarget)) return;
         mc.player.setYaw(yaw);
         mc.player.setPitch(pitch);
-        mc.player.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(
-            yaw, pitch, mc.player.isOnGround(), mc.player.horizontalCollision));
 
-        if (!FriendManager.shouldAttack(fallSpamTarget)) return;
         performSwap(fallSpamTarget);
         mc.interactionManager.attackEntity(mc.player, fallSpamTarget);
         mc.player.swingHand(Hand.MAIN_HAND);
-
-        mc.player.setYaw(oldYaw);
-        mc.player.setPitch(oldPitch);
 
         fallSpamRemaining--;
         fallSpamTimer = Math.max(0, fallSpamDelay.get());
@@ -1378,20 +1370,13 @@ public class Mace extends Module {
         Vec3d webPoint = webAimPoint(doublePopTarget);
         float yaw = (float) (webPoint != null ? Rotations.getYaw(webPoint) : Rotations.getYaw(doublePopTarget));
         float pitch = (float) (webPoint != null ? Rotations.getPitch(webPoint) : Rotations.getPitch(doublePopTarget, Target.Body));
-        float oldYaw = mc.player.getYaw();
-        float oldPitch = mc.player.getPitch();
-        mc.player.setYaw(yaw);
-        mc.player.setPitch(pitch);
-        mc.player.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(
-            yaw, pitch, mc.player.isOnGround(), mc.player.horizontalCollision));
-
         if (!FriendManager.shouldAttack(doublePopTarget)) return;
         if (doublePopTarget.distanceTo(mc.player) > targetRange.get() + 1.0) return;
+        mc.player.setYaw(yaw);
+        mc.player.setPitch(pitch);
+
         mc.interactionManager.attackEntity(mc.player, doublePopTarget);
         mc.player.swingHand(Hand.MAIN_HAND);
-
-        mc.player.setYaw(oldYaw);
-        mc.player.setPitch(oldPitch);
         info("Triple pop: " + label + " mace hit");
     }
 
