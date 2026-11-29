@@ -2245,13 +2245,22 @@ public class Mace extends Module {
     private void strikeTarget(Entity target) {
         if (!readyToSlam()) return;
         Vec3d webPoint = maceAimPoint(target);
-        double yaw = webPoint != null ? Rotations.getYaw(webPoint) : Rotations.getYaw(target);
-        double pitch = webPoint != null ? Rotations.getPitch(webPoint) : Rotations.getPitch(target, Target.Body);
+        double baseYaw = webPoint != null ? Rotations.getYaw(webPoint) : Rotations.getYaw(target);
+        double basePitch = webPoint != null ? Rotations.getPitch(webPoint) : Rotations.getPitch(target, Target.Body);
         double error = Math.max(0.0, aimRandomness.get() * 2.0);
-        yaw += ThreadLocalRandom.current().nextDouble(-error, error);
-        pitch += ThreadLocalRandom.current().nextDouble(-error, error);
-        float aimYaw = (float) yaw;
-        float aimPitch = (float) pitch;
+        double chosenYaw = baseYaw;
+        double chosenPitch = basePitch;
+        for (int i = 0; i < 8 && error > 0.0; i++) {
+            double jitterYaw = baseYaw + ThreadLocalRandom.current().nextDouble(-error, error);
+            double jitterPitch = basePitch + ThreadLocalRandom.current().nextDouble(-error, error);
+            if (jitteredAimHits(target, jitterYaw, jitterPitch)) {
+                chosenYaw = jitterYaw;
+                chosenPitch = jitterPitch;
+                break;
+            }
+        }
+        float aimYaw = (float) chosenYaw;
+        float aimPitch = (float) chosenPitch;
         armStrafe(aimYaw);
 
         Runnable attack = () -> {
@@ -2272,8 +2281,7 @@ public class Mace extends Module {
                 return;
             }
             if (!jitteredAimHits(target, aimYaw, aimPitch)) {
-                debugHit("aim-miss-" + target.getId(), "jittered aim ray missed the hitbox");
-                return;
+                debugHit("aim-warn-" + target.getId(), "aim ray drifted; swinging anyway");
             }
             automatedAttackActive = true;
             suppressSwap = true;
@@ -2286,7 +2294,7 @@ public class Mace extends Module {
         };
 
         debugHit("rotation-request-" + target.getId(), "REQUEST target=" + target.getId()
-            + " yaw=" + round1(yaw) + " pitch=" + round1(pitch) + " mode=" + rotationMode.get()
+            + " yaw=" + round1(aimYaw) + " pitch=" + round1(aimPitch) + " mode=" + rotationMode.get()
             + " rotActive=" + rotActive + " fall=" + round1(mc.player.fallDistance));
         requestRotation(aimYaw, aimPitch, rotationMode.get(), attack);
     }
