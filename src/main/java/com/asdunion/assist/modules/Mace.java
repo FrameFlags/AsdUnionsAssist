@@ -1016,10 +1016,14 @@ public class Mace extends Module {
             // fall is deep enough to reach slam height, but do not strike yet.
             double distance = target.distanceTo(mc.player);
             boolean inAttackRange = distance <= targetRange.get();
-            Vec3d toPlayer = mc.player.getPos().subtract(target.getPos());
-            double len = toPlayer.length();
+            double dx = mc.player.getX() - target.getX();
+            double dy = mc.player.getY() - target.getY();
+            double dz = mc.player.getZ() - target.getZ();
+            double len = Math.sqrt(dx * dx + dy * dy + dz * dz);
             double closing = len > 1.0E-6
-                ? target.getVelocity().subtract(mc.player.getVelocity()).dotProduct(toPlayer.multiply(1.0 / len))
+                ? ((target.getVelocity().x - mc.player.getVelocity().x) * dx
+                    + (target.getVelocity().y - mc.player.getVelocity().y) * dy
+                    + (target.getVelocity().z - mc.player.getVelocity().z) * dz) / len
                 : 0.0;
             boolean aboutToEnter = closing > 0.0
                 && (distance - targetRange.get()) / closing <= 5.0;
