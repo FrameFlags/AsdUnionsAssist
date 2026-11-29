@@ -574,8 +574,8 @@ public class Mace extends Module {
 
     private final Setting<RotationMode> rotationMode = sgTargeting.add(new EnumSetting.Builder<RotationMode>()
         .name("rotation-mode")
-        .description("Silent rotates the server-facing camera only; Client also turns your view; None does not rotate.")
-        .defaultValue(RotationMode.Silent)
+        .description("Client turns your view with the attack rotation so visible aim and server aim agree; Silent only changes the server-facing angle; None does not rotate.")
+        .defaultValue(RotationMode.Client)
         .build()
     );
 
@@ -612,8 +612,8 @@ public class Mace extends Module {
 
     private final Setting<Boolean> strafe = sgTargeting.add(new BoolSetting.Builder()
         .name("strafe")
-        .description("Polar config: KillAura Strafe true. Rebuild movement from the rotation yaw so moving hits do not flag.")
-        .defaultValue(true)
+        .description("Polar config: KillAura Strafe false. Leave movement alone so the server sees natural movement during the attack.")
+        .defaultValue(false)
         .build()
     );
 
