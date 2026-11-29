@@ -562,6 +562,22 @@ public class Mace extends Module {
         .build()
     );
 
+    private final Setting<Double> targeterRange = sgTargeting.add(new DoubleSetting.Builder()
+        .name("targeter-range")
+        .description("Effective acquisition radius for the KillAura-style targeter (loaded entities only).")
+        .defaultValue(256.0)
+        .min(16).max(512).sliderRange(32, 256)
+        .build()
+    );
+
+    private final Setting<Double> targeterActivationRange = sgTargeting.add(new DoubleSetting.Builder()
+        .name("targeter-activation-range")
+        .description("Distance at which auto-slam starts rotating and attacking the acquired target.")
+        .defaultValue(5.0)
+        .min(1).max(32).sliderRange(1, 16)
+        .build()
+    );
+
     private final Setting<AimMode> aimMode = sgTargeting.add(new EnumSetting.Builder<AimMode>()
         .name("mace-aim-mode")
         .description("General aims near the target hitbox instead of always centering; Exposed keeps the cobweb-aware point.")
@@ -777,6 +793,8 @@ public class Mace extends Module {
     private int maceSpamTimer;
     private int maceSpamOriginalSlot = -1;
     private int maceSpamSelectedSlot = -1;
+    private Entity acquiredTarget;
+    private Vec3d acquisitionLook;
     private Entity generalAimTarget;
     private double generalOffsetX, generalOffsetY, generalOffsetZ;
     private int preFireTimer;
@@ -803,6 +821,8 @@ public class Mace extends Module {
         strafeTicks = 0;
         fallSpamRemaining = 0;
         fallSpamTarget = null;
+        acquiredTarget = null;
+        acquisitionLook = null;
         rotActive = false;
         rotAttack = null;
         rotStrikeToken++;
@@ -950,17 +970,39 @@ public class Mace extends Module {
         if (slamStruck || mc.player.isGliding() || mc.player.hasStatusEffect(StatusEffects.SLOW_FALLING)) return;
         if (elytraMacing.get() && elytraState != ElytraState.Idle) return;
 
-        Entity target = autoSlam.get() ? findTarget(targetRange.get(), 180.0, true) : findTarget();
-        if (target == null || !target.isAlive()) {
-            cancelRotationStrike();
-            return;
+        Entity target;
+        if (autoSlam.get()) {
+            target = findTargetAcquisition();
+            acquiredTarget = target;
+            slamTarget = target;
+            if (target == null || !target.isAlive()) {
+                cancelRotationStrike();
+                return;
+            }
+            if (!webHittableForSlam(target)) {
+                cancelRotationStrike();
+                slamTarget = null;
+                return;
+            }
+            // Acquire far away, but do not rotate or attack until the target is
+            // in legit range or closing into it.
+            if (target.distanceTo(mc.player) > targeterActivationRange.get()) {
+                cancelRotationStrike();
+                return;
+            }
+        } else {
+            target = findTarget();
+            if (target == null || !target.isAlive()) {
+                cancelRotationStrike();
+                return;
+            }
+            if (!webHittableForSlam(target)) {
+                cancelRotationStrike();
+                slamTarget = null;
+                return;
+            }
+            slamTarget = target;
         }
-        if (!webHittableForSlam(target)) {
-            cancelRotationStrike();
-            slamTarget = null;
-            return;
-        }
-        slamTarget = target;
 
         if (mc.player.isOnGround()) return;
 
@@ -972,7 +1014,20 @@ public class Mace extends Module {
         if (!canSmash()) {
             // FDP-style preparation: start the legitimate turn as soon as the
             // fall is deep enough to reach slam height, but do not strike yet.
-            if (mc.player.fallDistance >= slamThreshold.get() * 0.5) {
+            double distance = target.distanceTo(mc.player);
+            boolean inAttackRange = distance <= targetRange.get();
+            Vec3d toPlayer = mc.player.getPos().subtract(target.getPos());
+            double len = toPlayer.length();
+            double closing = len > 1.0E-6
+                ? target.getVelocity().subtract(mc.player.getVelocity()).dotProduct(toPlayer.multiply(1.0 / len))
+                : 0.0;
+            boolean aboutToEnter = closing > 0.0
+                && (distance - targetRange.get()) / closing <= 5.0;
+            boolean descending = mc.player.getVelocity().y < 0 || mc.player.fallDistance > 0.0;
+            boolean startRotation = autoSlam.get()
+                ? (inAttackRange || (descending && aboutToEnter))
+                : mc.player.fallDistance >= slamThreshold.get() * 0.5;
+            if (startRotation) {
                 Vec3d point = maceAimPoint(target);
                 double yaw = point != null ? Rotations.getYaw(point) : Rotations.getYaw(target);
                 double pitch = point != null ? Rotations.getPitch(point) : Rotations.getPitch(target, Target.Body);
@@ -1270,6 +1325,40 @@ public class Mace extends Module {
      * look direction, test it against expanded entity hitboxes, gate by angle /
      * range / visibility, then rank the survivors.
      */
+    /** KillAura-style persistent target: closest to the user's look and closest in distance. */
+    private Entity findTargetAcquisition() {
+        if (mc.player == null || mc.world == null) return null;
+        double range = targeterRange.get();
+        Vec3d start = mc.player.getCameraPosVec(1.0f);
+        if (!rotActive && rotAttack == null || acquisitionLook == null) {
+            acquisitionLook = mc.player.getRotationVec(1.0f);
+        }
+        Vec3d look = acquisitionLook;
+        Box searchBox = mc.player.getBoundingBox().expand(range);
+
+        Entity best = null;
+        double bestScore = Double.POSITIVE_INFINITY;
+        for (Entity entity : mc.world.getOtherEntities(mc.player, searchBox,
+            e -> !e.isSpectator() && e.canHit() && entities.get().contains(e.getType())
+                && FriendManager.shouldAttack(e))) {
+            if (!(entity instanceof LivingEntity living) || living.isDead()) continue;
+            if (!webHittable(entity)) continue;
+            if (!throughWalls.get() && !PlayerUtils.canSeeEntity(entity)) continue;
+
+            Vec3d to = entity.getBoundingBox().getCenter().subtract(start);
+            double dist = to.length();
+            if (dist > range || dist < 1.0E-6) continue;
+
+            double cos = look.dotProduct(to.multiply(1.0 / dist));
+            double score = (1.0 - cos) * range + dist;
+            if (score < bestScore) {
+                bestScore = score;
+                best = entity;
+            }
+        }
+        return best;
+    }
+
     private Entity findTarget() {
         return findTarget(targetRange.get(), targetAngle.get(), false);
     }
@@ -1279,9 +1368,10 @@ public class Mace extends Module {
         Vec3d look = mc.player.getRotationVec(1.0f);
         Vec3d end = start.add(look.multiply(range));
 
-        Box searchBox = mc.player.getBoundingBox()
-            .stretch(look.multiply(range))
-            .expand(hitboxPadding.get() + 1.0);
+        boolean omnidirectional = angleDegrees >= 180.0;
+        Box searchBox = omnidirectional
+            ? mc.player.getBoundingBox().expand(range)
+            : mc.player.getBoundingBox().stretch(look.multiply(range)).expand(hitboxPadding.get() + 1.0);
 
         double cosLimit = Math.cos(Math.toRadians(angleDegrees));
         Entity best = null;
@@ -1301,7 +1391,8 @@ public class Mace extends Module {
             double cos = look.dotProduct(to.multiply(1.0 / dist));
             if (cos < cosLimit) continue;
 
-            boolean rayHit = entity.getBoundingBox().expand(hitboxPadding.get()).raycast(start, end).isPresent();
+            boolean rayHit = !omnidirectional
+                && entity.getBoundingBox().expand(hitboxPadding.get()).raycast(start, end).isPresent();
 
             double score = switch (targetPriority.get()) {
                 case Direction -> (rayHit ? 0.0 : 10.0) + (1.0 - cos) * 5.0 + dist * 0.1;
@@ -1903,7 +1994,7 @@ public class Mace extends Module {
         rotTick = 0;
         rotPrevYawDiff = Math.abs(MathHelper.wrapDegrees(yaw - rotCurrentYaw));
         rotPrevPitchDiff = Math.abs(pitch - rotCurrentPitch);
-        rotClientSide = mode == RotationMode.Client;
+        rotClientSide = mode == RotationMode.Client && !applyServerSide.get();
         if (attack != null) {
             int token = ++rotStrikeToken;
             rotAttack = () -> {
