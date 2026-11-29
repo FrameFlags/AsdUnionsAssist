@@ -1,6 +1,7 @@
 package com.asdunion.spearaddon;
 
 import com.asdunion.assist.AsdUnionsAssist;
+import com.asdunion.assist.modules.Mace;
 import com.asdunion.assist.utils.FriendManager;
 import meteordevelopment.meteorclient.MeteorClient;
 import meteordevelopment.meteorclient.events.entity.player.AttackEntityEvent;
@@ -382,6 +383,7 @@ public class Spear extends Module {
             mc.interactionManager.attackEntity(mc.player, target);
         }
         mc.player.swingHand(Hand.MAIN_HAND);
+        if (target != null) Mace.onSpearStab(target);
     }
 
     /** Piercing hits pass through the primary target, so block the whole line if a friend is in it. */
@@ -556,5 +558,10 @@ public class Spear extends Module {
         awaitingBack = false;
         backTimer = 0;
         prevSlot = -1;
+    }
+
+    /** Called when the Mace module takes over the slot after a stab. */
+    public void cancelPendingSwapBack() {
+        clearSwap();
     }
 }

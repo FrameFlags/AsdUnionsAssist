@@ -764,7 +764,7 @@ public class Mace extends Module {
 
     private enum MinRotationResetTiming { OnStart, OnSlowDown, Always }
 
-    private enum DoublePopPhase { IDLE, WAITING_SPEAR, BREACHED }
+    private enum DoublePopPhase { IDLE, WAITING_SPEAR, WAITING_STAB, BREACHED }
     private DoublePopPhase doublePopPhase = DoublePopPhase.IDLE;
     private Entity doublePopTarget;
     private float doublePopTargetHealth;
@@ -1579,6 +1579,56 @@ public class Mace extends Module {
         return mace != null && mace.doublePopPhase == DoublePopPhase.WAITING_SPEAR;
     }
 
+    /** Called by the Spear module the moment a Lunge/piercing stab is sent. */
+    public static void onSpearStab(Entity target) {
+        Mace mace = Modules.get().get(Mace.class);
+        if (mace != null) mace.armStabDoublePop(target);
+    }
+
+    private void armStabDoublePop(Entity target) {
+        if (!isActive()) return;
+        if (doublePopPhase != DoublePopPhase.IDLE || !doublePopEnabled.get()) return;
+        if (mc.player == null || mc.interactionManager == null || mc.world == null) return;
+        if (target == null || !target.isAlive() || !FriendManager.shouldAttack(target)) return;
+        if (!(target instanceof LivingEntity living) || !isValidTarget(target)) return;
+        if (!webHittable(target)) return;
+        double distance = target.distanceTo(mc.player);
+        if (distance < 1.0 || distance > doublePopRange.get()) return;
+
+        int breach = findMaceSlot(false);
+        if (breach == -1) return;
+
+        Spear spearModule = Modules.get().get(Spear.class);
+        if (spearModule != null) spearModule.cancelPendingSwapBack();
+
+        doublePopOriginalSlot = mc.player.getInventory().getSelectedSlot();
+        doublePopMaceSlot = breach;
+        doublePopDensitySlot = -1;
+        doublePopTarget = target;
+        doublePopTargetHealth = living.getHealth();
+        doublePopTicks = 0;
+        doublePopPhase = DoublePopPhase.WAITING_STAB;
+        info("Stab double pop armed: waiting for the spear hit on " + target.getName().getString());
+    }
+
+    private void handleStabHit() {
+        if (doublePopPhase != DoublePopPhase.WAITING_STAB) return;
+        if (doublePopTarget == null || !doublePopTarget.isAlive()) {
+            abortDoublePop();
+            return;
+        }
+        if (!FriendManager.shouldAttack(doublePopTarget) || !webHittable(doublePopTarget)) {
+            abortDoublePop();
+            return;
+        }
+        performMaceStrike(doublePopMaceSlot, "Stab swap");
+        doublePopSwapBack = 2;
+        doublePopCooldownTicks = doublePopCooldown.get();
+        doublePopPhase = DoublePopPhase.IDLE;
+        doublePopTarget = null;
+        info("Stab double pop complete");
+    }
+
     private void handleSpearAttack(Entity target) {
         if (!FriendManager.shouldAttack(target)) return;
         if (!(target instanceof LivingEntity living)) return;
@@ -1641,10 +1691,14 @@ public class Mace extends Module {
             return;
         }
 
+        float health = doublePopTarget instanceof LivingEntity currentTarget ? currentTarget.getHealth() : 0;
+        if (doublePopPhase == DoublePopPhase.WAITING_STAB) {
+            if (health < doublePopTargetHealth - 0.01f) handleStabHit();
+            return;
+        }
         if (doublePopPhase == DoublePopPhase.WAITING_SPEAR) {
             // Normal left-click spear attacks do not always go through the
             // Spear helper callback. A health drop is the fallback trigger.
-            float health = doublePopTarget instanceof LivingEntity currentTarget ? currentTarget.getHealth() : 0;
             if (health < doublePopTargetHealth - 0.01f) handleSpearAttack(doublePopTarget);
             return;
         }
