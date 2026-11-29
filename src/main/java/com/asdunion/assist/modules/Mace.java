@@ -342,7 +342,7 @@ public class Mace extends Module {
     private final Setting<Double> slamThreshold = sgGeneral.add(new DoubleSetting.Builder()
         .name("slam-threshold")
         .description("Minimum fall distance before a mace smash is possible (vanilla: 1.5 blocks).")
-        .defaultValue(8.0)
+        .defaultValue(1.5)
         .min(0)
         .max(50)
         .sliderRange(0, 10)
@@ -574,8 +574,8 @@ public class Mace extends Module {
 
     private final Setting<RotationMode> rotationMode = sgTargeting.add(new EnumSetting.Builder<RotationMode>()
         .name("rotation-mode")
-        .description("Client turns your view with the attack rotation so visible aim and server aim agree; Silent only changes the server-facing angle; None does not rotate.")
-        .defaultValue(RotationMode.Client)
+        .description("Silent rotates the server-facing camera only; Client also turns your view; None does not rotate.")
+        .defaultValue(RotationMode.Silent)
         .build()
     );
 
@@ -612,8 +612,8 @@ public class Mace extends Module {
 
     private final Setting<Boolean> strafe = sgTargeting.add(new BoolSetting.Builder()
         .name("strafe")
-        .description("Polar config: KillAura Strafe false. Leave movement alone so the server sees natural movement during the attack.")
-        .defaultValue(false)
+        .description("Polar config: KillAura Strafe true. Rebuild movement from the rotation yaw so moving hits do not flag.")
+        .defaultValue(true)
         .build()
     );
 
@@ -2231,6 +2231,9 @@ public class Mace extends Module {
         Vec3d webPoint = maceAimPoint(target);
         double yaw = webPoint != null ? Rotations.getYaw(webPoint) : Rotations.getYaw(target);
         double pitch = webPoint != null ? Rotations.getPitch(webPoint) : Rotations.getPitch(target, Target.Body);
+        double error = Math.max(0.0, aimRandomness.get() * 2.0);
+        yaw += ThreadLocalRandom.current().nextDouble(-error, error);
+        pitch += ThreadLocalRandom.current().nextDouble(-error, error);
         armStrafe((float) yaw);
 
         Runnable attack = () -> {
@@ -2421,6 +2424,7 @@ public class Mace extends Module {
         if (mc.player == null || mc.interactionManager == null || mc.world == null) return "missing_player_or_world";
         if (target == null || !target.isAlive()) return "target_dead";
         if (!FriendManager.shouldAttack(target)) return "target_friend";
+        if (target.timeUntilRegen > 10) return "damage_window_closed(" + target.timeUntilRegen + ")";
         if (!webHittableForSlam(target)) return "target_web_blocked";
         if (mc.player.isOnGround()) return "grounded";
         if (mc.player.isGliding()) return "gliding";
