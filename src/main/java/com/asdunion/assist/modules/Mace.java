@@ -109,6 +109,7 @@ public class Mace extends Module {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final SettingGroup sgTargeting = settings.createGroup("Targeting");
     private final SettingGroup sgBreach = settings.createGroup("Breach");
+    private final SettingGroup sgAutoSlam = settings.createGroup("Auto Slam");
     private final SettingGroup sgDensity = settings.createGroup("Density");
     private final SettingGroup sgDoublePop = settings.createGroup("Spear Mace Double Pop");
     private final SettingGroup sgElytra = settings.createGroup("Elytra Macing");
@@ -348,7 +349,7 @@ public class Mace extends Module {
         .build()
     );
 
-    private final Setting<Boolean> autoSlam = sgGeneral.add(new BoolSetting.Builder()
+    private final Setting<Boolean> autoSlam = sgAutoSlam.add(new BoolSetting.Builder()
         .name("auto-slam")
         .description("Automatically acquire targets and deliver mace slams whenever possible without clicking.")
         .defaultValue(true)
@@ -502,16 +503,23 @@ public class Mace extends Module {
         .build()
     );
 
-    private final Setting<Boolean> slamOnHeight = sgTargeting.add(new BoolSetting.Builder()
+    private final Setting<Boolean> slamOnHeight = sgAutoSlam.add(new BoolSetting.Builder()
         .name("slam-on-height")
         .description("Do not aim on click. Lock the KillAura look target and slam it when fall height is reached; clicks only swap.")
         .defaultValue(true)
         .build()
     );
 
-    private final Setting<Boolean> highlightSlamTarget = sgTargeting.add(new BoolSetting.Builder()
+    private final Setting<Boolean> highlightSlamTarget = sgAutoSlam.add(new BoolSetting.Builder()
         .name("highlight-slam-target")
         .description("Draw a red outline around the entity the KillAura targeter has locked for the slam.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Boolean> autoBreach = sgBreach.add(new BoolSetting.Builder()
+        .name("auto-breach")
+        .description("Automatically swap to the Breach mace and hit when a target is in Breach reach. Independent of Auto Slam.")
         .defaultValue(true)
         .build()
     );
@@ -571,7 +579,7 @@ public class Mace extends Module {
         .build()
     );
 
-    private final Setting<Double> targeterRange = sgTargeting.add(new DoubleSetting.Builder()
+    private final Setting<Double> targeterRange = sgAutoSlam.add(new DoubleSetting.Builder()
         .name("targeter-range")
         .description("Effective acquisition radius for the KillAura-style targeter (loaded entities only).")
         .defaultValue(256.0)
@@ -579,7 +587,7 @@ public class Mace extends Module {
         .build()
     );
 
-    private final Setting<Double> targeterActivationRange = sgTargeting.add(new DoubleSetting.Builder()
+    private final Setting<Double> targeterActivationRange = sgAutoSlam.add(new DoubleSetting.Builder()
         .name("targeter-activation-range")
         .description("Distance at which auto-slam starts rotating and attacking the acquired target.")
         .defaultValue(5.0)
@@ -809,6 +817,11 @@ public class Mace extends Module {
     private Entity generalAimTarget;
     private double generalOffsetX, generalOffsetY, generalOffsetZ;
     private int preFireTimer;
+    private int autoBreachCooldown;
+    private Entity autoBreachCommitTarget;
+    private Entity pendingAutoBreachTarget;
+    private long autoBreachCommitTick = -1;
+    private boolean automatedAttackActive;
     private Entity slamTarget;
     private boolean slamStruck;
     private boolean postSlamBoost;
@@ -835,6 +848,11 @@ public class Mace extends Module {
         strafeTicks = 0;
         fallSpamRemaining = 0;
         fallSpamTarget = null;
+        autoBreachCooldown = 0;
+        autoBreachCommitTarget = null;
+        pendingAutoBreachTarget = null;
+        automatedAttackActive = false;
+        autoBreachCommitTick = -1;
         acquiredTarget = null;
         acquisitionLook = null;
         postSlamBoost = false;
@@ -944,6 +962,11 @@ public class Mace extends Module {
         if (suppressSwap || !holdingRequiredItem()) return;
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
         Entity target = event.entity;
+        if (automatedAttackActive) return;
+        if (target == autoBreachCommitTarget && mc.world.getTime() == autoBreachCommitTick) {
+            event.cancel();
+            return;
+        }
         if (respectWebs.get() && !webHittable(target)) {
             event.cancel();
             return;
@@ -970,6 +993,26 @@ public class Mace extends Module {
             case Melee -> stack.isIn(ItemTags.SWORDS) || stack.isIn(ItemTags.AXES)
                 || stack.isIn(ItemTags.SPEARS) || stack.getItem() instanceof MaceItem;
         };
+    }
+
+    /** Automatic Breach swaps: independent from slam, works at ordinary melee reach. */
+    private void updateAutoBreach() {
+        if (!autoBreach.get() || !isActive() || mc.player == null || mc.world == null) return;
+        if (autoBreachCooldown > 0) { autoBreachCooldown--; return; }
+        if (doublePopPhase != DoublePopPhase.IDLE || maceSpamActive || rotAttack != null) return;
+        if (elytraMacing.get() && elytraState != ElytraState.Idle) return;
+        if (autoSlam.get() && readyToSlam()) return; // Slam owns the strike while a real smash is ready.
+        if (mc.player.getAttackCooldownProgress(0.5f) < 0.95f) return;
+
+        Entity target = findTargetAcquisition();
+        if (target == null || !target.isAlive() || !isValidTarget(target)
+            || !FriendManager.shouldAttack(target) || !webHittable(target)) return;
+        double distance = target.distanceTo(mc.player);
+        if (distance > breachReach.get()) return;
+
+        pendingAutoBreachTarget = target;
+        strikeWithMode(target, breachRotation.get(), false);
+        debugHit("auto-breach-" + target.getId(), "auto Breach hit distance=" + round1(distance));
     }
 
     /** Lock the current look target and slam it as soon as fall height is reached. */
@@ -1721,6 +1764,7 @@ public class Mace extends Module {
         updateTriplePop();
         updateElytraMacing();
         updateAutoSlam();
+        updateAutoBreach();
 
         if (landingGrace > 0) landingGrace--;
 
@@ -2163,8 +2207,18 @@ public class Mace extends Module {
             if (!target.isAlive() || !(slam ? webHittableForSlam(target) : webHittable(target))) return;
             if (!FriendManager.shouldAttack(target)) return;
             performSwap(target, slam);
+            automatedAttackActive = true;
+            suppressSwap = true;
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
+            suppressSwap = false;
+            automatedAttackActive = false;
+            if (!slam && pendingAutoBreachTarget == target) {
+                autoBreachCommitTarget = target;
+                autoBreachCommitTick = mc.world.getTime();
+                autoBreachCooldown = 4;
+                pendingAutoBreachTarget = null;
+            }
             if (slam) queueFallSpam(target);
         };
 
@@ -2195,8 +2249,12 @@ public class Mace extends Module {
                 debugHit("commit2-" + target.getId(), "BLOCKED after swap " + lastStrikeBlockReason);
                 return;
             }
+            automatedAttackActive = true;
+            suppressSwap = true;
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
+            suppressSwap = false;
+            automatedAttackActive = false;
             queueFallSpam(target);
             debugHit("attack-" + target.getId(), "client attack invoked for " + target.getId());
         };
