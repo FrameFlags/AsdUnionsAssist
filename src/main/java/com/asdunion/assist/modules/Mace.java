@@ -77,6 +77,15 @@ public class Mace extends Module {
         None
     }
 
+    public enum HoldItem {
+        Any,
+        Sword,
+        Mace,
+        Axe,
+        Spear,
+        Melee
+    }
+
     private enum ElytraState {
         Idle,
         Dropping,
@@ -272,6 +281,13 @@ public class Mace extends Module {
         .description("Ticks between spam clicks.")
         .defaultValue(1)
         .min(0).max(10).sliderRange(0, 5)
+        .build()
+    );
+
+    private final Setting<HoldItem> holdItem = sgGeneral.add(new EnumSetting.Builder<HoldItem>()
+        .name("requires-holding")
+        .description("Only swap/auto-aim while holding this item type. Sword by default; Any always runs.")
+        .defaultValue(HoldItem.Sword)
         .build()
     );
 
@@ -727,31 +743,23 @@ public class Mace extends Module {
         if (doublePopPhase != DoublePopPhase.IDLE) return;
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
 
-        // Block the vanilla click before any other path can return early.
         if (mc.crosshairTarget instanceof EntityHitResult hit && respectWebs.get()
             && !webHittable(hit.getEntity())) {
             event.cancel();
             return;
         }
 
-        // Aim assist: check the KillAura look target first. If it is in vanilla
-        // hit range and the current swing would miss, rotate and issue our own
-        // attack so the correct mace is equipped before the attack packet.
-        if (handleAimAssist(event)) return;
-
-        // Click only swaps (Breach on ground). Aiming and the slam hit are
-        // performed by updateAutoSlam() once we are high enough to fall.
-        if (slamOnHeight.get()) return;
-
         boolean falling = !mc.player.isOnGround()
             && (mc.player.getVelocity().y < 0 || mc.player.fallDistance > slamThreshold.get());
         if (!autoTarget.get() && !(alwaysHit.get() && falling)) return;
+        if (!holdingRequiredItem()) return;
 
+        if (slamOnHeight.get()) return;
         if (mc.crosshairTarget instanceof EntityHitResult hit && isValidTarget(hit.getEntity())) return;
-        Entity target = findTarget();
-        if (target == null) return;
 
-        // Cancel the vanilla attack - we issue our own at the target below.
+        Entity target = findTarget();
+        if (target == null || !FriendManager.shouldAttack(target)) return;
+
         event.cancel();
 
         Vec3d webPoint = webAimPoint(target);
@@ -759,22 +767,25 @@ public class Mace extends Module {
         double pitch = webPoint != null ? Rotations.getPitch(webPoint) : Rotations.getPitch(target, Target.Body);
         armStrafe((float) yaw);
 
-        // Rotations runs this callback immediately after sending the rotation
-        // packet, so the server already has the angles when we attack.
         Runnable attack = () -> {
             if (!isActive() || mc.player == null || mc.interactionManager == null) return;
-            if (!target.isAlive() || target.distanceTo(mc.player) > targetRange.get() + 1.0) return;
-            if (!webHittable(target)) return;
+            if (!target.isAlive() || !FriendManager.shouldAttack(target)) return;
 
-            armStrafe((float) yaw);
-            if (!FriendManager.shouldAttack(target)) return;
             performSwap(target);
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
             queueFallSpam(target);
         };
 
-        requestRotation(yaw, pitch, rotationMode.get(), attack, false);
+        switch (rotationMode.get()) {
+            case Silent -> Rotations.rotate(yaw, pitch, 100, attack);
+            case Client -> {
+                mc.player.setYaw((float) yaw);
+                mc.player.setPitch((float) pitch);
+                Rotations.rotate(yaw, pitch, 100, attack);
+            }
+            case None -> attack.run();
+        }
     }
 
     private boolean handleAimAssist(DoAttackEvent event) {
@@ -805,7 +816,7 @@ public class Mace extends Module {
     /** Direct crosshair hits: swap only, the vanilla attack already lands. */
     @EventHandler
     private void onAttackEntity(AttackEntityEvent event) {
-        if (suppressSwap) return;
+        if (suppressSwap || !holdingRequiredItem()) return;
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
         Entity target = event.entity;
         if (respectWebs.get() && !webHittable(target)) {
@@ -817,6 +828,23 @@ public class Mace extends Module {
             elytraAttackConfirmed = true;
         }
         performSwap(target);
+    }
+
+    /** Gate the whole module on the item in your main hand (sword by default). */
+    private boolean holdingRequiredItem() {
+        if (mc.player == null) return false;
+        ItemStack stack = mc.player.getMainHandStack();
+        if (stack.isEmpty()) return false;
+
+        return switch (holdItem.get()) {
+            case Any -> true;
+            case Sword -> stack.isIn(ItemTags.SWORDS);
+            case Mace -> stack.getItem() instanceof MaceItem;
+            case Axe -> stack.isIn(ItemTags.AXES);
+            case Spear -> stack.isIn(ItemTags.SPEARS);
+            case Melee -> stack.isIn(ItemTags.SWORDS) || stack.isIn(ItemTags.AXES)
+                || stack.isIn(ItemTags.SPEARS) || stack.getItem() instanceof MaceItem;
+        };
     }
 
     /** Lock the current look target and slam it as soon as fall height is reached. */
