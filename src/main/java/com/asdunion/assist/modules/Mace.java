@@ -2226,6 +2226,22 @@ public class Mace extends Module {
         requestRotation(yaw, pitch, mode, attack);
     }
 
+    /** PrimeBot-style final aim validation using the exact jittered angles. */
+    private boolean jitteredAimHits(Entity target, double yaw, double pitch) {
+        if (mc.player == null || target == null) return false;
+        float yawRad = (float) Math.toRadians(yaw);
+        float pitchRad = (float) Math.toRadians(pitch);
+        float cosPitch = MathHelper.cos(pitchRad);
+        Vec3d dir = new Vec3d(
+            -MathHelper.sin(pitchRad) * MathHelper.cos(yawRad),
+            -MathHelper.sin(yawRad),
+            cosPitch * MathHelper.cos(yawRad)
+        );
+        Vec3d start = mc.player.getEyePos();
+        Vec3d end = start.add(dir.multiply(targetRange.get() + 2.0));
+        return target.getBoundingBox().expand(hitboxPadding.get()).raycast(start, end).isPresent();
+    }
+
     private void strikeTarget(Entity target) {
         if (!readyToSlam()) return;
         Vec3d webPoint = maceAimPoint(target);
@@ -2253,6 +2269,10 @@ public class Mace extends Module {
             }
             if (!strikeCommitValid(target, 0.0, true)) {
                 debugHit("commit2-" + target.getId(), "BLOCKED after swap " + lastStrikeBlockReason);
+                return;
+            }
+            if (!jitteredAimHits(target, aimYaw, aimPitch)) {
+                debugHit("aim-miss-" + target.getId(), "jittered aim ray missed the hitbox");
                 return;
             }
             automatedAttackActive = true;
